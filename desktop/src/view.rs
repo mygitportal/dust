@@ -10,6 +10,9 @@ use eframe::egui::{
 pub enum Action {
     Select(Vec<usize>),
     Open(Vec<usize>),
+    Activate(Vec<usize>),
+    Back,
+    Forward,
     Scan(String),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,6 +159,7 @@ pub fn table(
     p: Palette,
     filtered: bool,
     sort: &mut Sort,
+    location: &str,
 ) -> Option<Action> {
     let mut action = None;
     let h = 39.0;
@@ -242,7 +246,7 @@ pub fn table(
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         egui::ScrollArea::vertical()
-            .id_salt("explorer_rows")
+            .id_salt(("explorer_rows", location))
             .auto_shrink([false, false])
             .show_rows(ui, h, rows.len(), |ui, range| {
                 for i in range {
@@ -331,8 +335,8 @@ pub fn table(
                         p.muted,
                     );
                     let enter = resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if (resp.double_clicked() || enter) && row.has_children {
-                        action = Some(Action::Open(row.indices.clone()));
+                    if resp.double_clicked() || enter {
+                        action = Some(Action::Activate(row.indices.clone()));
                     } else if resp.clicked() {
                         resp.request_focus();
                         action = Some(Action::Select(row.indices.clone()));
@@ -389,7 +393,7 @@ pub fn map(
             continue;
         }
         let mut target = focus.to_vec();
-        let (name, branch) = if let Some(index) = cell.child {
+        let (name, _branch) = if let Some(index) = cell.child {
             target.push(index);
             let child = &node.children[index];
             (child.label(), !child.children.is_empty())
@@ -459,15 +463,19 @@ pub fn map(
         }
         let enter = resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         if cell.child.is_some() {
-            if (resp.double_clicked() || enter) && branch {
-                action = Some(Action::Open(target));
+            if resp.double_clicked() || enter {
+                action = Some(Action::Activate(target));
             } else if resp.clicked() {
                 resp.request_focus();
                 action = Some(Action::Select(target));
             }
         }
     }
-    label(ui, "Select a block; double-click a folder to explore.", p);
+    label(
+        ui,
+        "Double-click a folder to open it; hidden detail is scanned on demand.",
+        p,
+    );
     action
 }
 pub fn details(

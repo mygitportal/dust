@@ -1,5 +1,6 @@
 use crate::{
     model::{self, Row},
+    navigation::{History, Visit},
     scanner::{self, Options, ResultData},
 };
 use crate::{
@@ -23,12 +24,16 @@ struct Job {
     receiver: mpsc::Receiver<Result<ResultData, String>>,
     handle: thread::JoinHandle<()>,
     started: Instant,
+    target: PathBuf,
 }
 
 pub struct App {
     path: String,
     options: Options,
-    result: Option<ResultData>,
+    result: Option<Arc<ResultData>>,
+    history: History,
+    #[cfg(test)]
+    test_engine: Option<PathBuf>,
     job: Option<Job>,
     picker: Option<mpsc::Receiver<Option<PathBuf>>>,
     error: Option<String>,
@@ -59,6 +64,9 @@ impl App {
             path,
             options: Options::default(),
             result: None,
+            history: History::default(),
+            #[cfg(test)]
+            test_engine: None,
             job: None,
             picker: None,
             error: None,
@@ -82,37 +90,118 @@ impl App {
             .unwrap_or_default();
         self.sort.apply(&mut self.rows);
     }
-    fn navigate(&mut self, indices: Vec<usize>) {
-        self.focus = indices;
-        self.selected = None;
-        self.search.clear();
+    fn visit(&self) -> Option<Visit> {
+        Some(Visit {
+            result: self.result.as_ref()?.clone(),
+            focus: self.focus.clone(),
+            selected: self.selected.clone(),
+            search: self.search.clone(),
+        })
+    }
+    fn restore(&mut self, visit: Visit) {
+        self.path = visit.path();
+        self.result = Some(visit.result);
+        self.focus = visit.focus;
+        self.selected = visit.selected;
+        self.search = visit.search;
+        self.error = None;
+        self.compact_map = false;
         self.refresh();
     }
+    fn navigate(&mut self, indices: Vec<usize>) {
+        let Some(mut current) = self.visit() else {
+            return;
+        };
+        if current.result.root.at(&indices).is_none() {
+            return;
+        }
+        if current.focus == indices {
+            self.path = current.path();
+            return;
+        }
+        self.history.record(current.clone());
+        current.focus = indices;
+        current.selected = None;
+        current.search.clear();
+        self.restore(current);
+    }
+    fn commit_scan(&mut self, data: ResultData) {
+        if let Some(previous) = self.visit() {
+            // Refreshing the same folder must not create a duplicate Back step.
+            if PathBuf::from(previous.path()) != data.path {
+                self.history.record(previous);
+            }
+        }
+        self.restore(Visit {
+            result: Arc::new(data),
+            focus: vec![],
+            selected: None,
+            search: String::new(),
+        });
+    }
+    fn history_back(&mut self) {
+        if self.job.is_none() {
+            if let Some(current) = self.visit() {
+                if let Some(target) = self.history.back(current) {
+                    self.restore(target);
+                }
+            }
+        }
+    }
+    fn history_forward(&mut self) {
+        if self.job.is_none() {
+            if let Some(current) = self.visit() {
+                if let Some(target) = self.history.forward(current) {
+                    self.restore(target);
+                }
+            }
+        }
+    }
     fn start(&mut self, ctx: &egui::Context) {
+        self.start_at(ctx, self.path.clone(), false);
+    }
+    fn start_at(&mut self, ctx: &egui::Context, path: String, from_entry: bool) {
         if self.job.is_some() {
             return;
         }
-        let engine = match scanner::engine_path() {
+        if path.trim().is_empty() {
+            self.error = Some("Choose a directory first.".into());
+            return;
+        }
+        if from_entry && path.contains('\u{fffd}') {
+            self.error=Some("This path may contain a name Dust could not represent exactly. Browse to the original folder instead.".into());
+            return;
+        }
+        #[cfg(test)]
+        let engine = self
+            .test_engine
+            .clone()
+            .map(Ok)
+            .unwrap_or_else(scanner::engine_path);
+        #[cfg(not(test))]
+        let engine = scanner::engine_path();
+        let engine = match engine {
             Ok(p) => p,
             Err(e) => {
                 self.error = Some(e);
                 return;
             }
         };
-        if self.path.trim().is_empty() {
-            self.error = Some("Choose a directory first.".into());
-            return;
-        }
         self.error = None;
         self.options_open = false;
-        let path = PathBuf::from(&self.path);
+        let path = PathBuf::from(path);
+        let target = path.clone();
         let options = self.options.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         let token = cancel.clone();
         let (sender, receiver) = mpsc::channel();
         let ctx = ctx.clone();
         let handle = thread::spawn(move || {
-            let result = scanner::scan(&engine, &path, options, token);
+            let result = if from_entry {
+                scanner::scan_entry(&engine, &path, options, token)
+            } else {
+                scanner::scan(&engine, &path, options, token)
+            };
             let _ = sender.send(result);
             ctx.request_repaint();
         });
@@ -121,6 +210,7 @@ impl App {
             receiver,
             handle,
             started: Instant::now(),
+            target,
         });
     }
     fn choose_folder(&mut self, ctx: &egui::Context) {
@@ -170,13 +260,7 @@ impl App {
                 let _ = job.handle.join();
             }
             match result {
-                Ok(data) => {
-                    self.path = data.path.to_string_lossy().into_owned();
-                    self.result = Some(data);
-                    self.error = None;
-                    self.navigate(vec![]);
-                    self.compact_map = false;
-                }
+                Ok(data) => self.commit_scan(data),
                 Err(e) => self.error = Some(e),
             }
         }
@@ -200,18 +284,32 @@ impl App {
     fn apply_action(&mut self, a: Action, ctx: &egui::Context) {
         match a {
             Action::Select(i) => self.selected = Some(i),
-            Action::Open(i) => {
-                self.navigate(i);
-                self.compact_map = false;
+            Action::Open(i) => self.navigate(i),
+            Action::Activate(i) => {
+                if let Some(node) = self.result.as_ref().and_then(|r| r.root.at(&i)) {
+                    if !node.children.is_empty() {
+                        self.navigate(i);
+                    } else if self.job.is_none() {
+                        let path = node.name.clone();
+                        self.start_at(ctx, path, true);
+                    }
+                }
             }
-            Action::Scan(path) => {
-                self.path = path;
-                self.start(ctx);
-            }
+            Action::Scan(path) => self.start_at(ctx, path, true),
+            Action::Back => self.history_back(),
+            Action::Forward => self.history_forward(),
         }
     }
     fn render(&mut self, ctx: &egui::Context) {
         self.poll();
+        if self.job.is_none() && self.picker.is_none() {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowLeft)) {
+                self.history_back();
+            }
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowRight)) {
+                self.history_forward();
+            }
+        }
         let dark = match self.theme {
             egui::ThemePreference::Dark => true,
             egui::ThemePreference::Light => false,
@@ -263,14 +361,25 @@ impl App {
                             .color(p.accent)
                             .strong(),
                         );
-                        view::label(
-                            ui,
-                            format!(
-                                "{:.1} s elapsed · Dust is walking the filesystem",
-                                job.started.elapsed().as_secs_f32()
-                            ),
-                            p,
-                        );
+                        let target = job
+                            .target
+                            .file_name()
+                            .unwrap_or(job.target.as_os_str())
+                            .to_string_lossy();
+                        let short: String = target.chars().take(54).collect();
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!(
+                                    "{:.1} s · {}",
+                                    job.started.elapsed().as_secs_f32(),
+                                    short
+                                ))
+                                .size(13.0)
+                                .color(p.muted),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(job.target.display().to_string());
                     } else if let Some(result) = &self.result {
                         view::label(
                             ui,
@@ -291,7 +400,7 @@ impl App {
                         view::label(ui, "Ready to scan a local folder or drive.", p);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        view::label(ui, "Dust engine  /  v0.2", p);
+                        view::label(ui, "Dust engine  /  v0.3", p);
                     });
                 });
             });
@@ -302,7 +411,7 @@ impl App {
         if let Some(error)=self.error.as_ref(){ui.horizontal_wrapped(|ui|{ui.label(RichText::new("Scan did not complete").strong().color(p.error));ui.label(RichText::new(error).color(p.text).size(13.0));});view::label(ui,if self.result.is_some(){"Previous result is still displayed. Select a folder and try again."}else{"Check the folder path and access permissions, then try again."},p);ui.separator();}
         let Some(result)=self.result.as_ref() else {ui.add_space((ui.available_height()*0.16).clamp(32.0,105.0));ui.vertical_centered(|ui|{ui.label(RichText::new(if busy{"Scanning your location"}else{"Find the folders taking up space"}).font(theme::heading(29.0)).color(p.text));ui.add_space(7.0);view::label(ui,if busy{"Dust is reading filesystem metadata. Large drives can take a while."}else{"Choose a folder or enter its path above, then select Scan folder."},p);if !busy{ui.add_space(15.0);if ui.add_enabled(self.picker.is_none(),egui::Button::new("Choose a folder…").min_size(Vec2::new(175.0,37.0))).clicked(){self.choose_folder(ctx);}}});return;};
         let root=&result.root;let current=root.at(&self.focus).unwrap_or(root);let wide=ui.available_width()>=1040.0;
-        ui.horizontal(|ui|{ui.add_enabled_ui(!self.focus.is_empty(),|ui|{if ui.button("Up").clicked(){pending=Some(Action::Open(self.focus[..self.focus.len().saturating_sub(1)].to_vec()));}});egui::ScrollArea::horizontal().id_salt("crumbs").max_height(35.0).auto_shrink([true,true]).show(ui,|ui|{ui.horizontal(|ui|{if view::flat(ui,"Scan root").clicked(){pending=Some(Action::Open(vec![]));}for i in 0..self.focus.len(){ui.label(RichText::new("/").color(p.muted));if let Some(n)=root.at(&self.focus[..=i]){if view::flat(ui,n.label()).clicked(){pending=Some(Action::Open(self.focus[..=i].to_vec()));}}}});});});
+        ui.horizontal(|ui|{if ui.add_enabled(!busy && self.history.can_back(),egui::Button::new("Back")).on_hover_text("Previous location (Alt+Left)").clicked(){pending=Some(Action::Back);}if ui.add_enabled(!busy && self.history.can_forward(),egui::Button::new("Forward")).on_hover_text("Next location (Alt+Right)").clicked(){pending=Some(Action::Forward);}ui.add_enabled_ui(!self.focus.is_empty(),|ui|{if ui.button("Up").clicked(){pending=Some(Action::Open(self.focus[..self.focus.len().saturating_sub(1)].to_vec()));}});egui::ScrollArea::horizontal().id_salt("crumbs").max_height(35.0).auto_shrink([true,true]).show(ui,|ui|{ui.horizontal(|ui|{if view::flat(ui,"Scan root").clicked(){pending=Some(Action::Open(vec![]));}for i in 0..self.focus.len(){ui.label(RichText::new("/").color(p.muted));if let Some(n)=root.at(&self.focus[..=i]){if view::flat(ui,n.label()).clicked(){pending=Some(Action::Open(self.focus[..=i].to_vec()));}}}});});});
         ui.horizontal_top(|ui|{
             let width=ui.available_width();
             ui.allocate_ui_with_layout(Vec2::new((width-256.0).max(250.0),55.0),Layout::top_down(Align::Min),|ui|{
@@ -319,8 +428,8 @@ impl App {
         if !self.search.trim().is_empty(){view::label(ui,format!("{} matches in displayed descendants. Parent and child values can overlap.",self.rows.len()),p);}
         let selected=self.selected.as_deref();let remaining_height=ui.available_height();let map_height=(remaining_height-if selected.is_some(){265.0}else{135.0}).clamp(120.0,340.0);let table_only=if wide{!self.map_visible}else{!self.compact_map};
         if !wide&&self.compact_map{egui::ScrollArea::vertical().show(ui,|ui|{if let Some(a)=view::map(ui,current,&self.focus,selected,p,map_height){pending=Some(a);}if let Some(a)=view::details(ui,current,root,selected,busy,p){pending=Some(a);}});}
-        else if table_only{if let Some((n,i))=selected.and_then(|i|root.at(i).map(|n|(n,i))){ui.horizontal_wrapped(|ui|{ui.label(RichText::new(n.label()).strong());if ui.button("Copy path").clicked(){ctx.copy_text(n.name.clone());}if !n.children.is_empty()&&ui.button("Open folder").clicked(){pending=Some(Action::Open(i.to_vec()));}if ui.add_enabled(!busy,egui::Button::new("Scan as folder")).clicked(){pending=Some(Action::Scan(n.name.clone()));}});}if let Some(a)=view::table(ui,&self.rows,selected,current.size,p,!self.search.trim().is_empty(),&mut self.sort){pending=Some(a);}}
-        else{let height=ui.available_height().max(185.0);let total=ui.available_width();let map_w=(total*0.34).clamp(308.0,490.0);let table_w=total-map_w-25.0;ui.horizontal_top(|ui|{ui.allocate_ui_with_layout(Vec2::new(table_w,height),Layout::top_down(Align::Min),|ui|{ui.set_width(table_w);if let Some(a)=view::table(ui,&self.rows,selected,current.size,p,!self.search.trim().is_empty(),&mut self.sort){pending=Some(a);}});ui.separator();ui.allocate_ui_with_layout(Vec2::new(map_w,height),Layout::top_down(Align::Min),|ui|{ui.set_width(map_w);egui::ScrollArea::vertical().id_salt("map_details").auto_shrink([false,false]).show(ui,|ui|{if let Some(a)=view::map(ui,current,&self.focus,selected,p,map_height){pending=Some(a);}if let Some(a)=view::details(ui,current,root,selected,busy,p){pending=Some(a);}});});});}
+        else if table_only{if let Some((n,i))=selected.and_then(|i|root.at(i).map(|n|(n,i))){ui.horizontal_wrapped(|ui|{ui.label(RichText::new(n.label()).strong());if ui.button("Copy path").clicked(){ctx.copy_text(n.name.clone());}if !n.children.is_empty()&&ui.button("Open folder").clicked(){pending=Some(Action::Open(i.to_vec()));}if ui.add_enabled(!busy,egui::Button::new("Scan as folder")).clicked(){pending=Some(Action::Scan(n.name.clone()));}});}if let Some(a)=view::table(ui,&self.rows,selected,current.size,p,!self.search.trim().is_empty(),&mut self.sort,&current.name){pending=Some(a);}}
+        else{let height=ui.available_height().max(185.0);let total=ui.available_width();let map_w=(total*0.34).clamp(308.0,490.0);let table_w=total-map_w-25.0;ui.horizontal_top(|ui|{ui.allocate_ui_with_layout(Vec2::new(table_w,height),Layout::top_down(Align::Min),|ui|{ui.set_width(table_w);if let Some(a)=view::table(ui,&self.rows,selected,current.size,p,!self.search.trim().is_empty(),&mut self.sort,&current.name){pending=Some(a);}});ui.separator();ui.allocate_ui_with_layout(Vec2::new(map_w,height),Layout::top_down(Align::Min),|ui|{ui.set_width(map_w);egui::ScrollArea::vertical().id_salt("map_details").auto_shrink([false,false]).show(ui,|ui|{if let Some(a)=view::map(ui,current,&self.focus,selected,p,map_height){pending=Some(a);}if let Some(a)=view::details(ui,current,root,selected,busy,p){pending=Some(a);}});});});}
     });
         if let Some(action) = pending {
             self.apply_action(action, ctx);
@@ -366,6 +475,8 @@ mod tests {
             path: "/demo/Workspace".into(),
             options: Options::default(),
             result: None,
+            history: History::default(),
+            test_engine: None,
             job: None,
             picker: None,
             error: None,
@@ -397,13 +508,13 @@ mod tests {
                 .shapes
                 .is_empty()
         );
-        app.result = Some(ResultData {
+        app.result = Some(Arc::new(ResultData {
             root: fixture(),
             path: PathBuf::from("/demo/Workspace"),
             warning: String::new(),
             elapsed: Duration::from_millis(20),
             options: Options::default(),
-        });
+        }));
         app.refresh();
         assert_eq!(app.rows.len(), 6);
         assert!(
@@ -441,13 +552,13 @@ mod tests {
         let ctx = egui::Context::default();
         theme::install_fonts(&ctx);
         let mut app = app();
-        app.result = Some(ResultData {
+        app.result = Some(Arc::new(ResultData {
             root: fixture(),
             path: PathBuf::from("/demo/Workspace"),
             warning: String::new(),
             elapsed: Duration::from_millis(25),
             options: Options::default(),
-        });
+        }));
         app.refresh();
         for _ in 0..3 {
             let _ = ctx.run(input(1320., 850.), |c| app.render(c));
@@ -488,6 +599,137 @@ mod tests {
         assert_eq!(app.focus, vec![0]);
         assert_eq!(app.rows.len(), 2);
     }
+    fn result_for(root: Node, path: PathBuf) -> ResultData {
+        ResultData {
+            root,
+            path,
+            warning: String::new(),
+            elapsed: Duration::ZERO,
+            options: Options::default(),
+        }
+    }
+    fn double_click_first_row(ctx: &egui::Context, app: &mut App) {
+        for _ in 0..3 {
+            let _ = ctx.run(input(1320., 850.), |c| app.render(c));
+        }
+        let rect = ctx
+            .data(|d| d.get_temp::<egui::Rect>(egui::Id::new("qa_first_row")))
+            .unwrap();
+        let pos = rect.left_center() + Vec2::new(90.0, 0.0);
+        for pressed in [true, false, true, false] {
+            let mut raw = input(1320., 850.);
+            raw.events = vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ];
+            let _ = ctx.run(raw, |c| app.render(c));
+        }
+    }
+    fn alt_key(ctx: &egui::Context, app: &mut App, key: egui::Key) {
+        let mut modifiers = egui::Modifiers::ALT;
+        modifiers.alt = true;
+        for pressed in [true, false] {
+            let mut raw = input(1320., 850.);
+            raw.modifiers = modifiers;
+            raw.events = vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            }];
+            let _ = ctx.run(raw, |c| app.render(c));
+        }
+    }
+    #[test]
+    fn double_click_and_alt_back_forward() {
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx);
+        let mut app = app();
+        app.commit_scan(result_for(fixture(), PathBuf::from("/demo/Workspace")));
+        double_click_first_row(&ctx, &mut app);
+        assert_eq!(app.focus, vec![0]);
+        assert_eq!(app.path, "/demo/Project archives");
+        assert!(app.history.can_back());
+        assert_eq!(app.rows.len(), 2);
+        alt_key(&ctx, &mut app, egui::Key::ArrowLeft);
+        assert_eq!(app.focus, Vec::<usize>::new());
+        assert_eq!(app.path, "/demo/Workspace");
+        assert_eq!(app.selected, Some(vec![0]));
+        alt_key(&ctx, &mut app, egui::Key::ArrowRight);
+        assert_eq!(app.focus, vec![0]);
+        assert_eq!(app.path, "/demo/Project archives");
+        app.history_back();
+        app.navigate(vec![1]);
+        assert!(!app.history.can_forward());
+        assert_eq!(app.path, "/demo/Build cache");
+    }
+    #[test]
+    fn leaf_opens_real_folder_and_back_restores_without_rescan() {
+        let Some(engine) = std::env::var_os("DUST_TEST_ENGINE") else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let child = dir.path().join("hidden detail");
+        std::fs::create_dir(&child).unwrap();
+        std::fs::write(child.join("sample.txt"), vec![1; 1234]).unwrap();
+        let file = dir.path().join("do not launch.txt");
+        std::fs::write(&file, b"not a folder").unwrap();
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx);
+        let mut app = app();
+        app.test_engine = Some(PathBuf::from(engine));
+        let root = Node {
+            name: dir.path().to_string_lossy().into_owned(),
+            size: 2000,
+            children: vec![
+                Node {
+                    name: child.to_string_lossy().into_owned(),
+                    size: 1500,
+                    children: vec![],
+                },
+                Node {
+                    name: file.to_string_lossy().into_owned(),
+                    size: 10,
+                    children: vec![],
+                },
+            ],
+        };
+        app.commit_scan(result_for(root, dir.path().to_path_buf()));
+        let old = app.result.as_ref().unwrap().clone();
+        double_click_first_row(&ctx, &mut app);
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while app.job.is_some() && Instant::now() < deadline {
+            app.poll();
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert!(app.job.is_none());
+        assert!(app.error.is_none(), "{:?}", app.error);
+        assert_eq!(PathBuf::from(&app.path), child);
+        assert!(app.rows.iter().any(|r| r.name == "sample.txt"));
+        let new = app.result.as_ref().unwrap().clone();
+        app.history_back();
+        assert!(Arc::ptr_eq(app.result.as_ref().unwrap(), &old));
+        assert_eq!(PathBuf::from(&app.path), dir.path());
+        app.history_forward();
+        assert!(Arc::ptr_eq(app.result.as_ref().unwrap(), &new));
+        app.history_back();
+        app.apply_action(Action::Activate(vec![1]), &ctx);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.job.is_some() && Instant::now() < deadline {
+            app.poll();
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert!(app.error.as_deref().unwrap().contains("Not a folder"));
+        assert!(Arc::ptr_eq(app.result.as_ref().unwrap(), &old));
+        assert_eq!(PathBuf::from(&app.path), dir.path());
+        assert!(app.history.can_forward());
+    }
     #[test]
     fn export_preview_if_requested() {
         let Ok(dir) = std::env::var("DUST_PREVIEW_DIR") else {
@@ -512,13 +754,13 @@ mod tests {
             context.set_theme(app.theme);
             app.compact_map = name == "narrow-map";
             app.options_open = name == "narrow-dark";
-            app.result = Some(ResultData {
+            app.result = Some(Arc::new(ResultData {
                 root: fixture(),
                 path: PathBuf::from("/demo/Workspace"),
                 warning: String::new(),
                 elapsed: Duration::from_secs_f32(2.34),
                 options: Options::default(),
-            });
+            }));
             app.refresh();
             if selected {
                 app.selected = Some(vec![0]);

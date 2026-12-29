@@ -1,4 +1,4 @@
-# Dust Desktop · v0.2
+# Dust Desktop · v0.3
 
 A small native, read-only desktop storage explorer for Windows, Linux and macOS.
 The interface is Rust + egui/eframe; all disk accounting is performed by the
@@ -8,14 +8,19 @@ The interface is Rust + egui/eframe; all disk accounting is performed by the
 
 Keep `dust-desktop.exe` and `dust.exe` in the same folder on Windows (without
 `.exe` on Linux/macOS). Launch Dust Desktop, choose a folder or drive (e.g.
-`D:\`), and press **Scan now**. You can also type a path directly. No elevation
+`D:\`), and press **Scan folder**. You can also type a path directly. No elevation
 is requested, and no scan happens until you press the button.
 
 - Allocated disk usage vs apparent file length, with exact-byte JSON from Dust.
 - Explorer layout with left-aligned paths, fixed size/share columns, sortable
   rows, a proportional interactive storage map, and an entry inspector.
-- Search **displayed** descendants; double-click or keyboard Enter on an
-  expandable row to navigate. Up and breadcrumbs return to a parent.
+- Search **displayed** descendants. Double-click a folder or press Enter on a
+  selected row/treemap block to open it. Already displayed children open instantly;
+  a folder at the display boundary is scanned only when opened. Files are never launched.
+- Back/Forward (Alt+Left / Alt+Right), Up and breadcrumbs; Back/Forward restore
+  the previous cached scan, path, selection and search, without re-scanning.
+  Rescanning the same path does not add a duplicate Back step. History is bounded
+  (48 locations and up to four older scan snapshots), local and session-only.
 - System theme / dark / light, native system typography, compact collapsible
   scan options and adaptive table/map view. Ctrl+O opens the folder picker;
   Ctrl+F focuses search. Click or tab into an entry and press Enter to open
@@ -62,8 +67,7 @@ cargo test --locked --manifest-path desktop\Cargo.toml
 
 On Linux use `DUST_TEST_ENGINE="$PWD/target/debug/dust" cargo test --locked
 --manifest-path desktop/Cargo.toml`. Tests exercise exact JSON parsing, view
-navigation/search/sorting, proportional treemap layout, actual row-click and
-keyboard Enter in a headless egui context, responsive states, bounded output,
+navigation/search/sorting, proportional treemap layout, actual row-click, double-click, keyboard Enter and Alt+Left/Right in a headless egui context, bounded navigation history, responsive states, bounded output,
 and a real Dust scan of a temporary directory with a space and `&` in its name.
 See [DESIGN.md](DESIGN.md) for the design decisions. For headless visual QA,
 set `DUST_PREVIEW_DIR` before the tests to export real egui mesh/texture data
@@ -86,7 +90,7 @@ and sparse/compressed files. Directory metadata may count toward total. The
 result limit restricts display, not traversal; the neutral remainder in the map contains other or undisplayed entries or directory metadata. Search results may contain both parent and child, so don't
 sum them. Permissions failures can yield partial results; warnings are visible
 and a failed/cancelled rescan retains the previous result. Symlinks are not
-followed by default, and junction/reparse behavior remains Dust's own.
+followed by default, and junction/reparse behavior during a scan remains Dust's own. Opening a cached leaf rejects symlinks/reparse points; browse explicitly if that is the intended target.
 Non-Unicode output paths can be lossy in upstream JSON.
 
 This is a community fork; original CLI copyright/license retained. The desktop

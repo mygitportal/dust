@@ -69,6 +69,40 @@ fn read_limited(mut reader: impl Read, max: usize) -> io::Result<(Vec<u8>, bool)
     Ok((result, overflow))
 }
 
+/// Opening a leaf from a cached tree is an explicit user action. Do not
+/// follow unverified symlinks or treat a file as a directory.
+pub fn scan_entry(
+    engine: &Path,
+    path: &Path,
+    options: Options,
+    cancel: Arc<AtomicBool>,
+) -> Result<ResultData, String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Scan cancelled".into());
+    }
+    let metadata = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("Cannot access {}: {e}", path.display()))?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return Err("This is a reparse point. Browse to its intended folder or scan the path explicitly.".into());
+        }
+    }
+    if metadata.file_type().is_symlink() {
+        return Err(
+            "This is a symbolic link. Browse to its target or scan the path explicitly.".into(),
+        );
+    }
+    if !metadata.is_dir() {
+        return Err(format!(
+            "Not a folder: {}. Dust opens folders only; files are never launched.",
+            path.display()
+        ));
+    }
+    scan(engine, path, options, cancel)
+}
+
 pub fn scan(
     engine: &Path,
     path: &Path,
