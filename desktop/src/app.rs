@@ -29,6 +29,9 @@ struct Job {
 
 pub struct App {
     path: String,
+    files_mode: bool,
+    files: crate::files::Files,
+    stale: bool,
     options: Options,
     result: Option<Arc<ResultData>>,
     history: History,
@@ -62,6 +65,9 @@ impl App {
             .into_owned();
         Self {
             path,
+            files_mode: false,
+            files: Default::default(),
+            stale: false,
             options: Options::default(),
             result: None,
             history: History::default(),
@@ -126,7 +132,10 @@ impl App {
         self.restore(current);
     }
     fn commit_scan(&mut self, data: ResultData) {
-        if let Some(previous) = self.visit() {
+        if self.stale {
+            self.history = History::default();
+            self.stale = false;
+        } else if let Some(previous) = self.visit() {
             // Refreshing the same folder must not create a duplicate Back step.
             if PathBuf::from(previous.path()) != data.path {
                 self.history.record(previous);
@@ -302,7 +311,16 @@ impl App {
     }
     fn render(&mut self, ctx: &egui::Context) {
         self.poll();
-        if self.job.is_none() && self.picker.is_none() {
+        self.files.poll(ctx);
+        if self.files.dirty {
+            self.files.dirty = false;
+            self.stale = self.result.is_some();
+            self.history = History::default();
+        }
+        if self.files.mutating() && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        if !self.files_mode && self.job.is_none() && self.picker.is_none() {
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowLeft)) {
                 self.history_back();
             }
@@ -322,6 +340,97 @@ impl App {
             self.styled_dark = Some(dark);
         }
         let p = Palette::new(dark);
+        // Two explicit modes: live filesystem versus cached, read-only analysis.
+        egui::TopBottomPanel::top("mode_switch")
+            .frame(
+                Frame::NONE
+                    .fill(p.surface)
+                    .inner_margin(egui::Margin::symmetric(20, 8)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Dust Desktop")
+                            .font(theme::heading(21.0))
+                            .color(p.text),
+                    );
+                    ui.separator();
+                    if ui
+                        .add_enabled(
+                            !self.files.mutating(),
+                            egui::Button::new("Analyze storage").selected(!self.files_mode),
+                        )
+                        .clicked()
+                    {
+                        self.files_mode = false;
+                    }
+                    if ui
+                        .add_enabled(
+                            self.job.is_none() && self.picker.is_none(),
+                            egui::Button::new("File manager").selected(self.files_mode),
+                        )
+                        .clicked()
+                        && !self.files_mode
+                    {
+                        self.files_mode = true;
+                        let target = self
+                            .result
+                            .as_ref()
+                            .and_then(|r| r.root.at(&self.focus))
+                            .map(|n| n.name.clone())
+                            .filter(|name| !name.contains('\u{fffd}'))
+                            .map(PathBuf::from);
+                        self.files.enter(
+                            ctx,
+                            if self.files.has_location() {
+                                None
+                            } else {
+                                target
+                            },
+                        );
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let old = self.theme;
+                        egui::ComboBox::from_id_salt("main_theme")
+                            .width(102.0)
+                            .selected_text(match self.theme {
+                                egui::ThemePreference::System => "System theme",
+                                egui::ThemePreference::Dark => "Dark",
+                                egui::ThemePreference::Light => "Light",
+                            })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut self.theme,
+                                    egui::ThemePreference::System,
+                                    "System theme",
+                                );
+                                ui.selectable_value(
+                                    &mut self.theme,
+                                    egui::ThemePreference::Light,
+                                    "Light",
+                                );
+                                ui.selectable_value(
+                                    &mut self.theme,
+                                    egui::ThemePreference::Dark,
+                                    "Dark",
+                                );
+                            });
+                        if self.theme != old {
+                            ctx.set_theme(self.theme);
+                            self.styled_dark = None;
+                            ctx.request_repaint();
+                        }
+                    });
+                });
+            });
+        if self.files_mode {
+            if let Some(path) = self.files.render(ctx, p) {
+                self.files_mode = false;
+                self.path = path.to_string_lossy().into_owned();
+                self.start(ctx);
+            }
+            return;
+        }
         let busy = self.job.is_some();
         if busy || self.picker.is_some() {
             ctx.request_repaint_after(Duration::from_millis(150));
@@ -333,7 +442,9 @@ impl App {
             .fill(p.surface)
             .inner_margin(egui::Margin::symmetric(24, 12));
         egui::TopBottomPanel::top("dust_toolbar").frame(header).show(ctx,|ui|{
-        ui.horizontal(|ui|{ui.label(RichText::new("Dust Desktop").font(theme::heading(22.0)).color(p.text));ui.label(RichText::new("Storage explorer").size(14.0).color(p.muted));ui.with_layout(Layout::right_to_left(Align::Center),|ui|{let old=self.theme;egui::ComboBox::from_id_salt("theme").width(102.0).selected_text(match self.theme{egui::ThemePreference::System=>"System theme",egui::ThemePreference::Dark=>"Dark",egui::ThemePreference::Light=>"Light"}).show_ui(ui,|ui|{ui.selectable_value(&mut self.theme,egui::ThemePreference::System,"System theme");ui.selectable_value(&mut self.theme,egui::ThemePreference::Light,"Light");ui.selectable_value(&mut self.theme,egui::ThemePreference::Dark,"Dark");});if self.theme!=old{ctx.set_theme(self.theme);self.styled_dark=None;ctx.request_repaint();}view::label(ui,"Read-only",p);});});
+        ui.horizontal(|ui|{view::label(ui,"Read-only storage analysis",p);if self.result.is_some() && ui.add_enabled(!busy,egui::Button::new("Manage this folder")).clicked(){
+            if let Some(path)=self.result.as_ref().and_then(|r|r.root.at(&self.focus)).map(|n|n.name.clone()).filter(|n|!n.contains('\u{fffd}')) { self.files_mode=true;self.files.enter(ctx,Some(PathBuf::from(path))); }
+        }});
         ui.add_space(5.0);ui.horizontal(|ui|{let available=ui.available_width();let path_width=(available-347.0).max(100.0);
             let response=ui.add_enabled(!busy,egui::TextEdit::singleline(&mut self.path).desired_width(path_width).min_size(Vec2::new(path_width,34.0)).margin(egui::Margin::symmetric(9,4)).vertical_align(Align::Center).hint_text("Type a folder or drive path").font(egui::TextStyle::Monospace));let submit=response.lost_focus()&&ui.input(|i|i.key_pressed(egui::Key::Enter));
             if ui.add_enabled(!busy&&self.picker.is_none(),egui::Button::new("Browse…").min_size(Vec2::new(88.0,34.0))).on_hover_text("Choose folder (Ctrl+O)").clicked(){self.choose_folder(ctx);}
@@ -400,7 +511,7 @@ impl App {
                         view::label(ui, "Ready to scan a local folder or drive.", p);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        view::label(ui, "Dust engine  /  v0.3", p);
+                        view::label(ui, "Dust engine  /  v0.4", p);
                     });
                 });
             });
@@ -409,6 +520,7 @@ impl App {
         let old_sort = self.sort;
         egui::CentralPanel::default().frame(Frame::NONE.fill(p.canvas).inner_margin(egui::Margin::symmetric(24,18))).show(ctx,|ui|{
         if let Some(error)=self.error.as_ref(){ui.horizontal_wrapped(|ui|{ui.label(RichText::new("Scan did not complete").strong().color(p.error));ui.label(RichText::new(error).color(p.text).size(13.0));});view::label(ui,if self.result.is_some(){"Previous result is still displayed. Select a folder and try again."}else{"Check the folder path and access permissions, then try again."},p);ui.separator();}
+        if self.stale {ui.label(RichText::new("File manager changed the filesystem. This is a previous scan; scan again for current usage.").color(p.warn));ui.separator();}
         let Some(result)=self.result.as_ref() else {ui.add_space((ui.available_height()*0.16).clamp(32.0,105.0));ui.vertical_centered(|ui|{ui.label(RichText::new(if busy{"Scanning your location"}else{"Find the folders taking up space"}).font(theme::heading(29.0)).color(p.text));ui.add_space(7.0);view::label(ui,if busy{"Dust is reading filesystem metadata. Large drives can take a while."}else{"Choose a folder or enter its path above, then select Scan folder."},p);if !busy{ui.add_space(15.0);if ui.add_enabled(self.picker.is_none(),egui::Button::new("Choose a folder…").min_size(Vec2::new(175.0,37.0))).clicked(){self.choose_folder(ctx);}}});return;};
         let root=&result.root;let current=root.at(&self.focus).unwrap_or(root);let wide=ui.available_width()>=1040.0;
         ui.horizontal(|ui|{if ui.add_enabled(!busy && self.history.can_back(),egui::Button::new("Back")).on_hover_text("Previous location (Alt+Left)").clicked(){pending=Some(Action::Back);}if ui.add_enabled(!busy && self.history.can_forward(),egui::Button::new("Forward")).on_hover_text("Next location (Alt+Right)").clicked(){pending=Some(Action::Forward);}ui.add_enabled_ui(!self.focus.is_empty(),|ui|{if ui.button("Up").clicked(){pending=Some(Action::Open(self.focus[..self.focus.len().saturating_sub(1)].to_vec()));}});egui::ScrollArea::horizontal().id_salt("crumbs").max_height(35.0).auto_shrink([true,true]).show(ui,|ui|{ui.horizontal(|ui|{if view::flat(ui,"Scan root").clicked(){pending=Some(Action::Open(vec![]));}for i in 0..self.focus.len(){ui.label(RichText::new("/").color(p.muted));if let Some(n)=root.at(&self.focus[..=i]){if view::flat(ui,n.label()).clicked(){pending=Some(Action::Open(self.focus[..=i].to_vec()));}}}});});});
@@ -473,6 +585,9 @@ mod tests {
     fn app() -> App {
         App {
             path: "/demo/Workspace".into(),
+            files_mode: false,
+            files: Default::default(),
+            stale: false,
             options: Options::default(),
             result: None,
             history: History::default(),
@@ -742,6 +857,8 @@ mod tests {
             ("wide-light", 1500., 850., true, false, false),
             ("narrow-dark", 900., 650., false, true, true),
             ("narrow-map", 900., 700., true, true, false),
+            ("files-dark", 1320., 800., false, false, true),
+            ("files-light-narrow", 780., 650., true, true, false),
         ] {
             let context = egui::Context::default();
             theme::install_fonts(&context);
@@ -764,6 +881,10 @@ mod tests {
             app.refresh();
             if selected {
                 app.selected = Some(vec![0]);
+            }
+            if name.starts_with("files-") {
+                app.files_mode = true;
+                app.files.preview_fixture();
             }
             let folder = PathBuf::from(&dir).join(name);
             fs::create_dir_all(&folder).unwrap();

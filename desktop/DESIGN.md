@@ -1,4 +1,4 @@
-# Dust Desktop — design direction 0.3
+# Dust Desktop — design direction 0.4
 
 **Job:** identify which folder consumes storage, follow it, then decide whether to investigate a smaller path. The existing Dust engine remains authoritative. The screen is a file explorer, not a generic dashboard.
 
@@ -9,3 +9,20 @@
 **Motion 1/5:** hover/focus feedback only; no animation loops or celebratory motion. Busy state displays elapsed time and an explicit cancel control. All controls use real state. Native path picker and clipboard actions only on user interaction. No automatic scan or file mutation.
 
 **Delivery gate:** check empty, loaded, selected, filtered-empty, options, dark/light and narrow widths; verify actual Dust fixture accounting, keyboard interaction, no fake totals and no overlapping/out-of-bounds geometry. A headless egui preview is real draw data but not a physical Windows runtime test. Supplied antislop-ui SKILL.md was applied; its referenced separate antislop core was not provided. Upstream license remains intact.
+
+
+## Live file-manager mode
+
+A clear two-mode switch separates a live folder listing from a cached storage
+measurement. The left rail is a compact list of real places and drive letters;
+no storage capacity is invented. A single address toolbar and a grouped
+command bar expose core file actions. A virtualized table has a restrained
+selection marker and fixed type/size/modified columns; smaller windows hide
+optional columns instead of overflowing. The visible-row filter and sort are
+cached. The file clipboard and selection count are stated in the bottom bar.
+Native operations retain Windows progress/error dialogs; a named confirmation
+precedes recycle and file opening. New folders, rename and properties use
+modal dialogs. Read-only analysis stays isolated, with a stale-result warning
+after a manager mutation. Native Windows shell APIs, no command interpreter,
+no silent overwrite, no permanent-delete fallback. Headless screenshots are
+synthetic QA fixtures, not a Windows runtime certification.

@@ -76,7 +76,13 @@ pub fn primary(ui: &mut egui::Ui, text: &str, enabled: bool, p: Palette) -> egui
 pub fn flat(ui: &mut egui::Ui, t: &str) -> egui::Response {
     ui.add(egui::Button::new(t).frame(false))
 }
-fn clipped_text(painter: &egui::Painter, rect: Rect, text: &str, size: f32, color: Color32) {
+pub(crate) fn clipped_text(
+    painter: &egui::Painter,
+    rect: Rect,
+    text: &str,
+    size: f32,
+    color: Color32,
+) {
     if rect.width() <= 2.0 {
         return;
     }
@@ -96,7 +102,7 @@ fn clipped_text(painter: &egui::Painter, rect: Rect, text: &str, size: f32, colo
         color,
     );
 }
-fn icon(painter: &egui::Painter, x: f32, y: f32, branch: bool, color: Color32) {
+pub(crate) fn icon(painter: &egui::Painter, x: f32, y: f32, branch: bool, color: Color32) {
     let s = Stroke::new(1.4_f32, color);
     if branch {
         let pts = [

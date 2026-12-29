@@ -1,6 +1,6 @@
-# Dust Desktop · v0.3
+# Dust Desktop · v0.4
 
-A small native, read-only desktop storage explorer for Windows, Linux and macOS.
+A small native desktop file manager (Windows-first) and read-only storage analyzer.
 The interface is Rust + egui/eframe; all disk accounting is performed by the
 **original Dust executable** from this fork. The upstream CLI remains unchanged.
 
@@ -16,7 +16,7 @@ is requested, and no scan happens until you press the button.
   rows, a proportional interactive storage map, and an entry inspector.
 - Search **displayed** descendants. Double-click a folder or press Enter on a
   selected row/treemap block to open it. Already displayed children open instantly;
-  a folder at the display boundary is scanned only when opened. Files are never launched.
+  a folder at the display boundary is scanned only when opened. The analysis mode never launches files.
 - Back/Forward (Alt+Left / Alt+Right), Up and breadcrumbs; Back/Forward restore
   the previous cached scan, path, selection and search, without re-scanning.
   Rescanning the same path does not add a duplicate Back step. History is bounded
@@ -27,9 +27,46 @@ is requested, and no scan happens until you press the button.
   displayed folders. The map is independent of search and shows current-folder sizes.
 - Background scanning with elapsed time, cancellation, and visible errors.
 - Depth and entry limit are adjustable; same-filesystem is enabled by default.
-  Select a row to copy its path or scan it as a directory. No file changes.
+  Select a row to copy its path or scan it as a directory. Analysis mode never changes files.
   An entry without displayed children need not be a file; it may be a folder
   whose children were excluded by display limits.
+
+## File manager (Windows)
+
+Select **File manager** in the top bar. This is a live nonrecursive listing,
+independent of the scanned Dust tree and its depth/entry limit.
+
+- Drive list, Home, Back / Forward / Up, editable address (Ctrl+L), Refresh (F5).
+  History reloads live directory data. Double-click folders to navigate.
+- Filter (Ctrl+F), hidden/system items toggle, sortable name/type/apparent-size/
+  modified columns, Ctrl+click and Shift+click selection, Ctrl+A select visible.
+  Folder sizes are deliberately not fabricated; select **Analyze storage** to use Dust.
+- Right-click context menu, new folder (Ctrl+Shift+N), rename (F2),
+  properties (Alt+Enter), copy text paths, open in Windows Explorer.
+- Ctrl+C / Ctrl+X / Ctrl+V use a **Dust-session file clipboard** (not Windows
+  Explorer's file clipboard). The text path action uses the system clipboard.
+  Cut only moves on Paste. Paste preflights conflicts and refuses existing
+  destination names and self-nesting. Native Windows shell handles transfer
+  progress, including cross-volume moves. Native collision renaming is requested
+  for conflicts that arise after preflight; no silent overwrite is requested.
+- Delete opens an explicit confirmation and requests Windows Recycle Bin
+  through IFileOperation with recycle/undo and permanent-delete warning flags.
+  Only fixed local volumes are eligible. Cancel if Windows warns that recycling
+  is not possible. No direct permanent-delete command or fallback exists.
+  Use Windows Recycle Bin to restore items. A batch may partially complete;
+  the UI reports cancellation/errors and refreshes the listing.
+- Opening a file always asks confirmation before invoking its Windows association.
+  No files launch from the analyzer. Links/junctions/special entries are shown
+  but direct file actions and automatic navigation are blocked for them.
+- Directory listing and file operations run off the UI thread. Large folders use
+  virtualized rows and a cached filtered/sorted list. The app prevents window
+  close during a mutation. A mutation invalidates cached scan history and marks
+  any displayed storage result stale until rescanned.
+- On Linux/macOS live browsing and new folders work, but native file transfer,
+  rename, recycle and file launching are disabled in this release.
+
+The Windows shell APIs are documented in [Microsoft's IFileOperation reference](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ifileoperation-setoperationflags).
+All operations are initiated by the user and run without requested elevation.
 
 ## Build from source
 
@@ -69,6 +106,7 @@ On Linux use `DUST_TEST_ENGINE="$PWD/target/debug/dust" cargo test --locked
 --manifest-path desktop/Cargo.toml`. Tests exercise exact JSON parsing, view
 navigation/search/sorting, proportional treemap layout, actual row-click, double-click, keyboard Enter and Alt+Left/Right in a headless egui context, bounded navigation history, responsive states, bounded output,
 and a real Dust scan of a temporary directory with a space and `&` in its name.
+File-manager tests cover live directory changes, cached filtering and multi-select, actual pointer double-click navigation, name validation, collision/no-self-transfer and symbolic-link guards. Windows-only optional native transfer smoke test: set `$env:DUST_NATIVE_SMOKE = "1"` and run cargo test on Windows; it uses disposable fixture data. Native copy/move/recycle need Windows runtime testing; cross-compilation is not such a test.
 See [DESIGN.md](DESIGN.md) for the design decisions. For headless visual QA,
 set `DUST_PREVIEW_DIR` before the tests to export real egui mesh/texture data
 using clearly synthetic fixture names. Optionally run the QA-only
@@ -79,8 +117,9 @@ to rasterize the draw data. The preview is not a Windows runtime test.
 
 The GUI uses `dust -j -o b -p -P -c` with bounded depth/entry options and a
 separate empty temporary config. It never invokes a shell, follows user CLI
-config, searches PATH for a substitute engine, requests admin rights, deletes
-files, or uploads paths/results. Keep the original, trusted sibling engine with
+config, searches PATH for a substitute engine, requests admin rights, changes
+files, or uploads paths/results in analysis mode. File management is isolated in
+`files.rs` and `file_ops.rs`. Keep the original, trusted sibling engine with
 the GUI; do not replace it with an untrusted executable. There is no telemetry or
 network feature in the GUI.
 
