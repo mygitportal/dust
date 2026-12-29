@@ -2,7 +2,11 @@ use crate::{
     model::{self, Row},
     scanner::{self, Options, ResultData},
 };
-use eframe::egui::{self, Align, Color32, FontId, Frame, Layout, RichText, Stroke, Vec2};
+use crate::{
+    theme::{self, Palette},
+    view::{self, Action, Sort},
+};
+use eframe::egui::{self, Align, Frame, Layout, RichText, Vec2};
 use std::{
     path::PathBuf,
     sync::{
@@ -13,23 +17,6 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-
-const BG: Color32 = Color32::from_rgb(20, 23, 28);
-const PANEL: Color32 = Color32::from_rgb(25, 30, 37);
-const EDGE: Color32 = Color32::from_rgb(47, 55, 65);
-const INK: Color32 = Color32::from_rgb(225, 233, 240);
-const MUTED: Color32 = Color32::from_rgb(151, 163, 178);
-const ACCENT: Color32 = Color32::from_rgb(113, 218, 194);
-const AMBER: Color32 = Color32::from_rgb(240, 189, 109);
-const COLORS: [Color32; 7] = [
-    ACCENT,
-    Color32::from_rgb(105, 159, 216),
-    Color32::from_rgb(168, 153, 221),
-    Color32::from_rgb(222, 174, 107),
-    Color32::from_rgb(93, 160, 162),
-    Color32::from_rgb(201, 139, 155),
-    Color32::from_rgb(137, 170, 113),
-];
 
 struct Job {
     cancel: Arc<AtomicBool>,
@@ -49,12 +36,18 @@ pub struct App {
     selected: Option<Vec<usize>>,
     search: String,
     rows: Vec<Row>,
-    light: bool,
+    theme: egui::ThemePreference,
+    styled_dark: Option<bool>,
+    options_open: bool,
+    map_visible: bool,
+    compact_map: bool,
+    sort: Sort,
 }
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        style(&cc.egui_ctx, false);
+        cc.egui_ctx.set_theme(egui::ThemePreference::System);
+        theme::install_fonts(&cc.egui_ctx);
         let path = std::env::args_os()
             .nth(1)
             .map(PathBuf::from)
@@ -73,7 +66,12 @@ impl App {
             selected: None,
             search: String::new(),
             rows: vec![],
-            light: false,
+            theme: egui::ThemePreference::System,
+            styled_dark: None,
+            options_open: false,
+            map_visible: true,
+            compact_map: false,
+            sort: Sort::Largest,
         }
     }
     fn refresh(&mut self) {
@@ -82,6 +80,7 @@ impl App {
             .as_ref()
             .map(|r| model::rows(&r.root, &self.focus, &self.search))
             .unwrap_or_default();
+        self.sort.apply(&mut self.rows);
     }
     fn navigate(&mut self, indices: Vec<usize>) {
         self.focus = indices;
@@ -105,6 +104,7 @@ impl App {
             return;
         }
         self.error = None;
+        self.options_open = false;
         let path = PathBuf::from(&self.path);
         let options = self.options.clone();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -175,6 +175,7 @@ impl App {
                     self.result = Some(data);
                     self.error = None;
                     self.navigate(vec![]);
+                    self.compact_map = false;
                 }
                 Err(e) => self.error = Some(e),
             }
@@ -190,394 +191,179 @@ impl Drop for App {
     }
 }
 
-fn style(ctx: &egui::Context, light: bool) {
-    let mut visuals = if light {
-        egui::Visuals::light()
-    } else {
-        egui::Visuals::dark()
-    };
-    if !light {
-        visuals.panel_fill = BG;
-        visuals.window_fill = PANEL;
-        visuals.extreme_bg_color = Color32::from_rgb(16, 19, 23);
-        visuals.override_text_color = Some(INK);
-        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, EDGE);
-        visuals.widgets.inactive.bg_fill = PANEL;
-        visuals.widgets.hovered.bg_fill = Color32::from_rgb(42, 54, 61);
-        visuals.selection.bg_fill = Color32::from_rgb(29, 77, 71);
-        visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
-    }
-    ctx.set_visuals(visuals);
-    ctx.style_mut(|s| {
-        s.spacing.item_spacing = Vec2::new(10.0, 10.0);
-        s.spacing.button_padding = Vec2::new(12.0, 7.0);
-        s.spacing.interact_size.y = 30.0;
-    });
-}
-fn accent(light: bool) -> Color32 {
-    if light {
-        Color32::from_rgb(0, 104, 88)
-    } else {
-        ACCENT
-    }
-}
-fn muted(light: bool) -> Color32 {
-    if light {
-        Color32::from_rgb(80, 92, 107)
-    } else {
-        MUTED
-    }
-}
-fn small(ui: &mut egui::Ui, text: impl Into<String>, light: bool) {
-    ui.label(RichText::new(text.into()).small().color(muted(light)));
-}
-fn primary(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
-    ui.add_enabled(
-        enabled,
-        egui::Button::new(
-            RichText::new(text)
-                .color(Color32::from_rgb(11, 35, 30))
-                .strong(),
-        )
-        .fill(ACCENT)
-        .min_size(Vec2::new(ui.available_width(), 36.0)),
-    )
-}
-fn metric(ui: &mut egui::Ui, label: &str, value: String, light: bool) {
-    ui.vertical(|ui| {
-        small(ui, label, light);
-        ui.label(RichText::new(value).size(25.0).strong());
-    });
-}
-
 impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.render(ctx);
     }
 }
 impl App {
-    fn render(&mut self, ctx: &egui::Context) {
-        self.poll();
-        if self.job.is_some() || self.picker.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(120));
-        }
-        let busy = self.job.is_some();
-        let light = self.light;
-        egui::TopBottomPanel::top("header").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("◈").size(24.0).color(accent(light)));
-                ui.label(RichText::new("DUST").size(23.0).strong());
-                ui.label(RichText::new("DESKTOP").size(13.0).color(muted(light)));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .button(if light { "Dark mode" } else { "Light mode" })
-                        .clicked()
-                    {
-                        self.light = !self.light;
-                        style(ctx, self.light);
-                    }
-                    small(ui, "v0.1  ·  Read-only", light);
-                });
-            });
-        });
-        egui::SidePanel::left("scan_options").resizable(true).default_width(300.0).min_width(250.0).max_width(420.0).show(ctx,|ui|{
-            ui.add_space(10.0);ui.heading("Scan storage");small(ui,"Choose one folder or drive.",light);ui.separator();
-            ui.add_enabled_ui(!busy,|ui|{
-                ui.label(RichText::new("Location").strong());
-                ui.add(egui::TextEdit::singleline(&mut self.path).desired_width(f32::INFINITY).hint_text("D:\\ or /home"));
-                if ui.add_enabled(self.picker.is_none(),egui::Button::new("Browse folder…")).clicked(){self.choose_folder(ctx);}
-                ui.add_space(8.0);ui.label(RichText::new("Size accounting").strong());
-                ui.radio_value(&mut self.options.apparent,false,"Allocated disk usage");ui.radio_value(&mut self.options.apparent,true,"Apparent file size");
-                small(ui,"Allocated size measures filesystem blocks. Apparent size measures file length.",light);
-                ui.checkbox(&mut self.options.same_filesystem,"Stay on the same filesystem");
-                ui.add_space(8.0);ui.label(RichText::new("Result detail").strong());
-                ui.add(egui::Slider::new(&mut self.options.depth,1..=20).text("Depth"));
-                ui.add(egui::Slider::new(&mut self.options.limit,500..=25_000).step_by(500.0).text("Entries"));
-                small(ui,"Dust still scans the target. Limits bound the displayed tree, not the disk traversal.",light);
-            });
-            ui.add_space(10.0);
-            if busy {
-                let job=self.job.as_ref().unwrap();
-                ui.horizontal(|ui|{ui.spinner();ui.label(format!("Scanning · {:.1}s",job.started.elapsed().as_secs_f32()));});
-                if ui.button("Cancel scan").clicked(){job.cancel.store(true,Ordering::Relaxed);}
-            }else if primary(ui,"Scan now",self.picker.is_none()).clicked(){self.start(ctx);}
-            ui.add_space(12.0);ui.separator();
-            small(ui,"LOCAL ONLY · No uploads, deletion, or elevated access. Symbolic links are not followed by default.",light);
-            if let Some(e)=&self.error{ui.add_space(10.0);ui.label(RichText::new(e).color(if light{Color32::DARK_RED}else{AMBER}).size(13.0));if self.result.is_some(){small(ui,"Showing the previous successful scan.",light);}}
-        });
-        egui::CentralPanel::default().show(ctx, |ui| {
-            let Some(result) = self.result.as_ref() else {
-                ui.add_space(70.0);
-                ui.vertical_centered(|ui| {
-                    ui.label(RichText::new("◈").size(72.0).color(accent(light)));
-                    ui.label(
-                        RichText::new("See where your storage goes.")
-                            .size(27.0)
-                            .strong(),
-                    );
-                    ui.add_space(6.0);
-                    small(
-                        ui,
-                        "Scan a folder to reveal its largest files and directories.",
-                        light,
-                    );
-                    ui.add_space(14.0);
-                    ui.label("Powered by the original Rust Dust engine.");
-                });
-                return;
-            };
-            let root = &result.root;
-            let current = root.at(&self.focus).unwrap_or(root);
-            let mut next_focus: Option<Vec<usize>> = None;
-            let mut next_selection: Option<Vec<usize>> = None;
-            let mut rescan: Option<String> = None;
-            let mut refresh = false;
-            ui.add_space(8.0);
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Root").clicked() {
-                    next_focus = Some(vec![]);
-                }
-                for i in 0..self.focus.len() {
-                    ui.label("/");
-                    let prefix = &self.focus[..=i];
-                    if let Some(node) = root.at(prefix) {
-                        if ui.button(node.label()).clicked() {
-                            next_focus = Some(prefix.to_vec());
-                        }
-                    }
-                }
-                if !self.focus.is_empty() && ui.button("Up").clicked() {
-                    next_focus = Some(self.focus[..self.focus.len() - 1].to_vec());
-                }
-            });
-            ui.label(
-                RichText::new(&current.name)
-                    .color(muted(light))
-                    .monospace()
-                    .size(12.0),
-            );
-            if busy {
-                small(ui, "New scan running — showing previous result.", light);
+    fn apply_action(&mut self, a: Action, ctx: &egui::Context) {
+        match a {
+            Action::Select(i) => self.selected = Some(i),
+            Action::Open(i) => {
+                self.navigate(i);
+                self.compact_map = false;
             }
-            if !result.warning.is_empty() {
-                ui.label(
-                    RichText::new("Partial scan · Dust reported warnings").color(if light {
-                        Color32::DARK_RED
-                    } else {
-                        AMBER
-                    }),
-                )
-                .on_hover_text(&result.warning);
-            }
-            Frame::group(ui.style()).show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    metric(ui, "SCANNED ROOT", model::bytes(root.size), light);
-                    ui.add_space(18.0);
-                    metric(ui, "CURRENT FOLDER", model::bytes(current.size), light);
-                    ui.add_space(18.0);
-                    metric(
-                        ui,
-                        "DISPLAYED TREE",
-                        format!("{} entries", root.count()),
-                        light,
-                    );
-                });
-                small(
-                    ui,
-                    format!(
-                        "{}  ·  {:.2}s  ·  depth {}  ·  limit {}",
-                        if result.options.apparent {
-                            "Apparent size"
-                        } else {
-                            "Allocated size"
-                        },
-                        result.elapsed.as_secs_f64(),
-                        result.options.depth,
-                        result.options.limit
-                    ),
-                    light,
-                );
-                let children = &current.children;
-                let width = ui.available_width();
-                if !children.is_empty() && current.size > 0 {
-                    let (rect, _) =
-                        ui.allocate_exact_size(Vec2::new(width, 20.0), egui::Sense::hover());
-                    ui.painter().rect_filled(
-                        rect,
-                        4.0,
-                        if light {
-                            Color32::from_rgb(213, 220, 224)
-                        } else {
-                            EDGE
-                        },
-                    );
-                    let mut x = rect.left();
-                    for (i, child) in children.iter().take(7).enumerate() {
-                        let w = (width * model::fraction(child.size, current.size))
-                            .min(rect.right() - x)
-                            .max(0.0);
-                        if w > 0.0 {
-                            ui.painter().rect_filled(
-                                egui::Rect::from_min_size(
-                                    egui::pos2(x, rect.top()),
-                                    Vec2::new(w, 20.0),
-                                ),
-                                1.0,
-                                COLORS[i],
-                            );
-                            x += w;
-                        }
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        for (i, child) in children.iter().take(7).enumerate() {
-                            ui.colored_label(COLORS[i], "■");
-                            ui.label(RichText::new(child.label()).small())
-                                .on_hover_text(format!(
-                                    "{} · {}",
-                                    child.name,
-                                    model::bytes(child.size)
-                                ));
-                        }
-                        small(ui, "Grey: other / not displayed", light);
-                    });
-                }
-            });
-            ui.add_space(5.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Contents").size(18.0).strong());
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut self.search)
-                                .hint_text("Search shown descendants")
-                                .desired_width(235.0),
-                        )
-                        .changed()
-                    {
-                        refresh = true;
-                        self.selected = None;
-                    }
-                });
-            });
-            small(
-                ui,
-                if self.search.trim().is_empty() {
-                    format!(
-                        "{} visible entries · largest first · double-click a branch",
-                        self.rows.len()
-                    )
-                } else {
-                    format!(
-                        "{} matches · descendants can overlap (do not sum)",
-                        self.rows.len()
-                    )
-                },
-                light,
-            );
-            let selected_node = self.selected.as_ref().and_then(|indices| root.at(indices));
-            if let Some(node) = selected_node {
-                ui.horizontal(|ui| {
-                    if ui.button("Copy path").clicked() {
-                        ctx.copy_text(node.name.clone());
-                    }
-                    if ui
-                        .add_enabled(!busy, egui::Button::new("Scan selected directory"))
-                        .clicked()
-                    {
-                        rescan = Some(node.name.clone());
-                    }
-                    if ui.button("Clear selection").clicked() {
-                        self.selected = None;
-                    }
-                });
-            }
-            ui.separator();
-            let available = ui.available_width();
-            let name_w = (available - 260.0).max(110.0);
-            let bar_w = 100.0;
-            ui.horizontal(|ui| {
-                ui.add_sized(
-                    [name_w, 20.0],
-                    egui::Label::new(RichText::new("NAME").small().color(muted(light))),
-                );
-                ui.add_sized(
-                    [100.0, 20.0],
-                    egui::Label::new(RichText::new("SIZE").small().color(muted(light))),
-                );
-                ui.add_sized(
-                    [bar_w, 20.0],
-                    egui::Label::new(RichText::new("% OF VIEW").small().color(muted(light))),
-                );
-            });
-            let row_height = 30.0;
-            let total = current.size;
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show_rows(ui, row_height, self.rows.len(), |ui, range| {
-                    for i in range {
-                        let row = &self.rows[i];
-                        ui.horizontal(|ui| {
-                            let picked = self.selected.as_ref() == Some(&row.indices);
-                            let arrow = if row.has_children { "▸ " } else { "  " };
-                            let response = ui
-                                .add_sized(
-                                    [name_w, row_height],
-                                    egui::Button::new(RichText::new(format!(
-                                        "{arrow}{}",
-                                        row.name
-                                    )))
-                                    .selected(picked)
-                                    .truncate(),
-                                )
-                                .on_hover_text(&row.path);
-                            if response.clicked() {
-                                next_selection = Some(row.indices.clone());
-                            }
-                            if response.double_clicked() && row.has_children {
-                                next_focus = Some(row.indices.clone());
-                            }
-                            ui.add_sized(
-                                [100.0, 24.0],
-                                egui::Label::new(
-                                    RichText::new(model::bytes(row.bytes))
-                                        .font(FontId::monospace(13.0)),
-                                ),
-                            );
-                            let frac = model::fraction(row.bytes, total);
-                            ui.add(
-                                egui::ProgressBar::new(frac)
-                                    .desired_width(bar_w)
-                                    .fill(accent(light))
-                                    .text(format!("{:.1}%", frac * 100.0)),
-                            );
-                        });
-                    }
-                });
-            if let Some(indices) = next_selection {
-                self.selected = Some(indices);
-            }
-            if let Some(indices) = next_focus {
-                self.navigate(indices);
-            } else if refresh {
-                self.refresh();
-            }
-            if let Some(path) = rescan {
+            Action::Scan(path) => {
                 self.path = path;
                 self.start(ctx);
             }
+        }
+    }
+    fn render(&mut self, ctx: &egui::Context) {
+        self.poll();
+        let dark = match self.theme {
+            egui::ThemePreference::Dark => true,
+            egui::ThemePreference::Light => false,
+            egui::ThemePreference::System => {
+                ctx.system_theme().unwrap_or(egui::Theme::Dark) == egui::Theme::Dark
+            }
+        };
+        if self.styled_dark != Some(dark) {
+            theme::apply(ctx, dark);
+            self.styled_dark = Some(dark);
+        }
+        let p = Palette::new(dark);
+        let busy = self.job.is_some();
+        if busy || self.picker.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(150));
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::O)) && !busy {
+            self.choose_folder(ctx);
+        }
+        let header = Frame::NONE
+            .fill(p.surface)
+            .inner_margin(egui::Margin::symmetric(24, 12));
+        egui::TopBottomPanel::top("dust_toolbar").frame(header).show(ctx,|ui|{
+        ui.horizontal(|ui|{ui.label(RichText::new("Dust Desktop").font(theme::heading(22.0)).color(p.text));ui.label(RichText::new("Storage explorer").size(14.0).color(p.muted));ui.with_layout(Layout::right_to_left(Align::Center),|ui|{let old=self.theme;egui::ComboBox::from_id_salt("theme").width(102.0).selected_text(match self.theme{egui::ThemePreference::System=>"System theme",egui::ThemePreference::Dark=>"Dark",egui::ThemePreference::Light=>"Light"}).show_ui(ui,|ui|{ui.selectable_value(&mut self.theme,egui::ThemePreference::System,"System theme");ui.selectable_value(&mut self.theme,egui::ThemePreference::Light,"Light");ui.selectable_value(&mut self.theme,egui::ThemePreference::Dark,"Dark");});if self.theme!=old{ctx.set_theme(self.theme);self.styled_dark=None;ctx.request_repaint();}view::label(ui,"Read-only",p);});});
+        ui.add_space(5.0);ui.horizontal(|ui|{let available=ui.available_width();let path_width=(available-347.0).max(100.0);
+            let response=ui.add_enabled(!busy,egui::TextEdit::singleline(&mut self.path).desired_width(path_width).min_size(Vec2::new(path_width,34.0)).margin(egui::Margin::symmetric(9,4)).vertical_align(Align::Center).hint_text("Type a folder or drive path").font(egui::TextStyle::Monospace));let submit=response.lost_focus()&&ui.input(|i|i.key_pressed(egui::Key::Enter));
+            if ui.add_enabled(!busy&&self.picker.is_none(),egui::Button::new("Browse…").min_size(Vec2::new(88.0,34.0))).on_hover_text("Choose folder (Ctrl+O)").clicked(){self.choose_folder(ctx);}
+            if busy{let job=self.job.as_ref().unwrap();let cancelling=job.cancel.load(Ordering::Relaxed);if ui.add_enabled(!cancelling,egui::Button::new(if cancelling{"Cancelling…"}else{"Cancel scan"}).min_size(Vec2::new(92.0,34.0))).clicked(){job.cancel.store(true,Ordering::Relaxed);}}
+            else if view::primary(ui,"Scan folder",self.picker.is_none()&&!self.path.trim().is_empty(),p).clicked()||submit{self.start(ctx);}
+            if ui.add_enabled(!busy,egui::Button::new(if self.options_open{"Hide options"}else{"Scan options"}).min_size(Vec2::new(94.0,34.0))).clicked(){self.options_open=!self.options_open;}
         });
+        if self.options_open{ui.add_space(4.0);ui.separator();ui.horizontal_wrapped(|ui|{view::label(ui,"Measure",p);ui.radio_value(&mut self.options.apparent,false,"Allocated blocks");ui.radio_value(&mut self.options.apparent,true,"Apparent size");ui.separator();ui.checkbox(&mut self.options.same_filesystem,"Same filesystem");});ui.horizontal_wrapped(|ui|{ui.label("Display depth");ui.add(egui::DragValue::new(&mut self.options.depth).range(1..=20));ui.label("Maximum entries");ui.add(egui::DragValue::new(&mut self.options.limit).speed(500.0).range(500..=25_000));view::label(ui,"Display limits do not limit disk traversal. Settings apply to the next scan.",p);});}
+    });
+        egui::TopBottomPanel::bottom("status")
+            .frame(
+                Frame::NONE
+                    .fill(p.surface)
+                    .inner_margin(egui::Margin::symmetric(24, 8)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if let Some(job) = &self.job {
+                        ui.label(
+                            RichText::new(if job.cancel.load(Ordering::Relaxed) {
+                                "Stopping scan"
+                            } else {
+                                "Scanning selected location"
+                            })
+                            .color(p.accent)
+                            .strong(),
+                        );
+                        view::label(
+                            ui,
+                            format!(
+                                "{:.1} s elapsed · Dust is walking the filesystem",
+                                job.started.elapsed().as_secs_f32()
+                            ),
+                            p,
+                        );
+                    } else if let Some(result) = &self.result {
+                        view::label(
+                            ui,
+                            format!(
+                                "{} · {:.2}s scan · depth {} · limit {}",
+                                if result.options.apparent {
+                                    "Apparent size"
+                                } else {
+                                    "Allocated blocks"
+                                },
+                                result.elapsed.as_secs_f64(),
+                                result.options.depth,
+                                result.options.limit
+                            ),
+                            p,
+                        );
+                    } else {
+                        view::label(ui, "Ready to scan a local folder or drive.", p);
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        view::label(ui, "Dust engine  /  v0.2", p);
+                    });
+                });
+            });
+        let mut pending = None;
+        let mut refresh = false;
+        let old_sort = self.sort;
+        egui::CentralPanel::default().frame(Frame::NONE.fill(p.canvas).inner_margin(egui::Margin::symmetric(24,18))).show(ctx,|ui|{
+        if let Some(error)=self.error.as_ref(){ui.horizontal_wrapped(|ui|{ui.label(RichText::new("Scan did not complete").strong().color(p.error));ui.label(RichText::new(error).color(p.text).size(13.0));});view::label(ui,if self.result.is_some(){"Previous result is still displayed. Select a folder and try again."}else{"Check the folder path and access permissions, then try again."},p);ui.separator();}
+        let Some(result)=self.result.as_ref() else {ui.add_space((ui.available_height()*0.16).clamp(32.0,105.0));ui.vertical_centered(|ui|{ui.label(RichText::new(if busy{"Scanning your location"}else{"Find the folders taking up space"}).font(theme::heading(29.0)).color(p.text));ui.add_space(7.0);view::label(ui,if busy{"Dust is reading filesystem metadata. Large drives can take a while."}else{"Choose a folder or enter its path above, then select Scan folder."},p);if !busy{ui.add_space(15.0);if ui.add_enabled(self.picker.is_none(),egui::Button::new("Choose a folder…").min_size(Vec2::new(175.0,37.0))).clicked(){self.choose_folder(ctx);}}});return;};
+        let root=&result.root;let current=root.at(&self.focus).unwrap_or(root);let wide=ui.available_width()>=1040.0;
+        ui.horizontal(|ui|{ui.add_enabled_ui(!self.focus.is_empty(),|ui|{if ui.button("Up").clicked(){pending=Some(Action::Open(self.focus[..self.focus.len().saturating_sub(1)].to_vec()));}});egui::ScrollArea::horizontal().id_salt("crumbs").max_height(35.0).auto_shrink([true,true]).show(ui,|ui|{ui.horizontal(|ui|{if view::flat(ui,"Scan root").clicked(){pending=Some(Action::Open(vec![]));}for i in 0..self.focus.len(){ui.label(RichText::new("/").color(p.muted));if let Some(n)=root.at(&self.focus[..=i]){if view::flat(ui,n.label()).clicked(){pending=Some(Action::Open(self.focus[..=i].to_vec()));}}}});});});
+        ui.horizontal_top(|ui|{
+            let width=ui.available_width();
+            ui.allocate_ui_with_layout(Vec2::new((width-256.0).max(250.0),55.0),Layout::top_down(Align::Min),|ui|{
+                ui.set_width((width-256.0).max(250.0));
+                ui.add(egui::Label::new(RichText::new(current.label()).font(theme::heading(29.0)).color(p.text)).truncate()).on_hover_text(&current.name);
+                ui.add(egui::Label::new(RichText::new(&current.name).monospace().color(p.muted).size(13.0)).truncate()).on_hover_text(&current.name);
+            });
+            ui.with_layout(Layout::right_to_left(Align::Min),|ui|{ui.vertical(|ui|{ui.style_mut().spacing.item_spacing.y=3.0;ui.label(RichText::new(model::bytes(current.size)).font(theme::heading(30.0)).color(p.text));view::label(ui,if self.focus.is_empty(){"Scoped storage usage".to_owned()}else{format!("{:.1}% of scanned root",model::fraction(current.size,root.size)*100.0)},p);});});
+        });
+        ui.horizontal_wrapped(|ui|{view::label(ui,format!("{} direct entries shown · {} entries in result",current.children.len(),root.count().saturating_sub(1)),p);if root.count().saturating_sub(1)>=result.options.limit{ui.label(RichText::new("Display limit reached").size(13.0).color(p.warn));}if busy{ui.label(RichText::new("Previous scan shown").size(13.0).color(p.warn));}});
+        if !result.warning.is_empty(){egui::CollapsingHeader::new(RichText::new("Partial scan: review Dust warnings").color(p.warn)).show(ui,|ui|{ui.add(egui::Label::new(&result.warning).wrap());});}
+        ui.add_space(4.0);ui.separator();
+        ui.horizontal_wrapped(|ui|{if wide{ui.label(RichText::new("Contents").font(theme::heading(16.0)).color(p.text));if ui.button(if self.map_visible{"Hide map"}else{"Show map"}).clicked(){self.map_visible=!self.map_visible;}}else{ui.selectable_value(&mut self.compact_map,false,"Contents");ui.selectable_value(&mut self.compact_map,true,"Storage map");}ui.with_layout(Layout::right_to_left(Align::Center),|ui|{let search_id=ui.make_persistent_id("dust_search");let response=ui.add(egui::TextEdit::singleline(&mut self.search).id(search_id).hint_text("Search displayed descendants").desired_width(235.0).min_size(Vec2::new(235.0,32.0)).margin(egui::Margin::symmetric(8,4)).vertical_align(Align::Center));if ctx.input_mut(|i|i.consume_key(egui::Modifiers::CTRL,egui::Key::F)){response.request_focus();}if response.changed(){self.selected=None;refresh=true;}if !self.search.is_empty()&&ui.button("Clear").clicked(){self.search.clear();self.selected=None;refresh=true;}egui::ComboBox::from_id_salt("sort").selected_text(self.sort.title()).width(116.0).show_ui(ui,|ui|{for sort in [Sort::Largest,Sort::Smallest,Sort::Name,Sort::NameReverse]{ui.selectable_value(&mut self.sort,sort,sort.title());}});});});
+        if !self.search.trim().is_empty(){view::label(ui,format!("{} matches in displayed descendants. Parent and child values can overlap.",self.rows.len()),p);}
+        let selected=self.selected.as_deref();let remaining_height=ui.available_height();let map_height=(remaining_height-if selected.is_some(){265.0}else{135.0}).clamp(120.0,340.0);let table_only=if wide{!self.map_visible}else{!self.compact_map};
+        if !wide&&self.compact_map{egui::ScrollArea::vertical().show(ui,|ui|{if let Some(a)=view::map(ui,current,&self.focus,selected,p,map_height){pending=Some(a);}if let Some(a)=view::details(ui,current,root,selected,busy,p){pending=Some(a);}});}
+        else if table_only{if let Some((n,i))=selected.and_then(|i|root.at(i).map(|n|(n,i))){ui.horizontal_wrapped(|ui|{ui.label(RichText::new(n.label()).strong());if ui.button("Copy path").clicked(){ctx.copy_text(n.name.clone());}if !n.children.is_empty()&&ui.button("Open folder").clicked(){pending=Some(Action::Open(i.to_vec()));}if ui.add_enabled(!busy,egui::Button::new("Scan as folder")).clicked(){pending=Some(Action::Scan(n.name.clone()));}});}if let Some(a)=view::table(ui,&self.rows,selected,current.size,p,!self.search.trim().is_empty(),&mut self.sort){pending=Some(a);}}
+        else{let height=ui.available_height().max(185.0);let total=ui.available_width();let map_w=(total*0.34).clamp(308.0,490.0);let table_w=total-map_w-25.0;ui.horizontal_top(|ui|{ui.allocate_ui_with_layout(Vec2::new(table_w,height),Layout::top_down(Align::Min),|ui|{ui.set_width(table_w);if let Some(a)=view::table(ui,&self.rows,selected,current.size,p,!self.search.trim().is_empty(),&mut self.sort){pending=Some(a);}});ui.separator();ui.allocate_ui_with_layout(Vec2::new(map_w,height),Layout::top_down(Align::Min),|ui|{ui.set_width(map_w);egui::ScrollArea::vertical().id_salt("map_details").auto_shrink([false,false]).show(ui,|ui|{if let Some(a)=view::map(ui,current,&self.focus,selected,p,map_height){pending=Some(a);}if let Some(a)=view::details(ui,current,root,selected,busy,p){pending=Some(a);}});});});}
+    });
+        if let Some(action) = pending {
+            self.apply_action(action, ctx);
+        } else if refresh || self.sort != old_sort {
+            self.refresh();
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn headless_egui_views() {
-        let ctx = egui::Context::default();
-        style(&ctx, false);
-        let mut app = App {
-            path: "/fixture".into(),
+    use crate::model::Node;
+    fn fixture() -> Node {
+        let g = 1024u64.pow(3);
+        let row = |name: &str, size: u64, kids: Vec<Node>| Node {
+            name: format!("/demo/{name}"),
+            size: g * size,
+            children: kids,
+        };
+        Node {
+            name: "/demo/Workspace".into(),
+            size: 210 * g,
+            children: vec![
+                row(
+                    "Project archives",
+                    128,
+                    vec![
+                        row("Archive 2025", 72, vec![]),
+                        row("Archive 2024", 46, vec![]),
+                    ],
+                ),
+                row("Build cache", 40, vec![row("Packages", 18, vec![])]),
+                row("Media library", 25, vec![]),
+                row("Backups", 9, vec![]),
+                row("Documents", 4, vec![]),
+                row("Exports", 2, vec![]),
+            ],
+        }
+    }
+    fn app() -> App {
+        App {
+            path: "/demo/Workspace".into(),
             options: Options::default(),
             result: None,
             job: None,
@@ -587,34 +373,194 @@ mod tests {
             selected: None,
             search: String::new(),
             rows: vec![],
-            light: false,
-        };
-        let input = || egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                Vec2::new(1200.0, 790.0),
-            )),
+            theme: egui::ThemePreference::Dark,
+            styled_dark: None,
+            options_open: false,
+            map_visible: true,
+            compact_map: false,
+            sort: Sort::Largest,
+        }
+    }
+    fn input(w: f32, h: f32) -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(w, h))),
             ..Default::default()
-        };
-        assert!(!ctx.run(input(), |ctx| app.render(ctx)).shapes.is_empty());
-        let root=serde_json::from_str(r#"{"name":"/fixture","size":"4096B","children":[{"name":"/fixture/a","size":"2048B","children":[{"name":"/fixture/a/b.txt","size":"1024B","children":[]}]}]}"#).unwrap();
+        }
+    }
+    #[test]
+    fn headless_views_and_navigation() {
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx);
+        let mut app = app();
+        assert!(
+            !ctx.run(input(1200., 790.), |c| app.render(c))
+                .shapes
+                .is_empty()
+        );
         app.result = Some(ResultData {
-            root,
-            path: PathBuf::from("/fixture"),
-            warning: "partial demo".into(),
+            root: fixture(),
+            path: PathBuf::from("/demo/Workspace"),
+            warning: String::new(),
             elapsed: Duration::from_millis(20),
             options: Options::default(),
         });
         app.refresh();
-        assert_eq!(app.rows.len(), 1);
-        assert!(!ctx.run(input(), |ctx| app.render(ctx)).shapes.is_empty());
-        app.navigate(vec![0]);
-        assert_eq!(app.rows[0].name, "b.txt");
+        assert_eq!(app.rows.len(), 6);
+        assert!(
+            !ctx.run(input(1500., 900.), |c| app.render(c))
+                .shapes
+                .is_empty()
+        );
+        app.apply_action(Action::Select(vec![0]), &ctx);
+        assert_eq!(app.selected, Some(vec![0]));
+        app.apply_action(Action::Open(vec![0]), &ctx);
+        assert_eq!(app.rows.len(), 2);
+        app.sort = Sort::Smallest;
+        app.refresh();
+        assert_eq!(app.rows[0].name, "Archive 2024");
         app.search = "missing".into();
         app.refresh();
         assert!(app.rows.is_empty());
-        app.light = true;
-        style(&ctx, true);
-        assert!(!ctx.run(input(), |ctx| app.render(ctx)).shapes.is_empty());
+        app.theme = egui::ThemePreference::Light;
+        ctx.set_theme(app.theme);
+        app.options_open = true;
+        assert!(
+            !ctx.run(input(900., 650.), |c| app.render(c))
+                .shapes
+                .is_empty()
+        );
+        app.compact_map = true;
+        assert!(
+            !ctx.run(input(900., 650.), |c| app.render(c))
+                .shapes
+                .is_empty()
+        );
+    }
+    #[test]
+    fn click_row_then_keyboard_enter() {
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx);
+        let mut app = app();
+        app.result = Some(ResultData {
+            root: fixture(),
+            path: PathBuf::from("/demo/Workspace"),
+            warning: String::new(),
+            elapsed: Duration::from_millis(25),
+            options: Options::default(),
+        });
+        app.refresh();
+        for _ in 0..3 {
+            let _ = ctx.run(input(1320., 850.), |c| app.render(c));
+        }
+        let rect = ctx
+            .data(|d| d.get_temp::<egui::Rect>(egui::Id::new("qa_first_row")))
+            .unwrap();
+        let pos = rect.left_center() + Vec2::new(90.0, 0.0);
+        let mut raw = input(1320., 850.);
+        raw.events = vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let _ = ctx.run(raw, |c| app.render(c));
+        let mut raw = input(1320., 850.);
+        raw.events = vec![egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }];
+        let _ = ctx.run(raw, |c| app.render(c));
+        assert_eq!(app.selected, Some(vec![0]));
+        let mut raw = input(1320., 850.);
+        raw.events = vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }];
+        let _ = ctx.run(raw, |c| app.render(c));
+        assert_eq!(app.focus, vec![0]);
+        assert_eq!(app.rows.len(), 2);
+    }
+    #[test]
+    fn export_preview_if_requested() {
+        let Ok(dir) = std::env::var("DUST_PREVIEW_DIR") else {
+            return;
+        };
+        use serde_json::json;
+        use std::{collections::BTreeMap, fs};
+        for (name, w, h, light, narrow, selected) in [
+            ("wide-dark", 1600., 900., false, false, true),
+            ("wide-light", 1500., 850., true, false, false),
+            ("narrow-dark", 900., 650., false, true, true),
+            ("narrow-map", 900., 700., true, true, false),
+        ] {
+            let context = egui::Context::default();
+            theme::install_fonts(&context);
+            let mut app = app();
+            app.theme = if light {
+                egui::ThemePreference::Light
+            } else {
+                egui::ThemePreference::Dark
+            };
+            context.set_theme(app.theme);
+            app.compact_map = name == "narrow-map";
+            app.options_open = name == "narrow-dark";
+            app.result = Some(ResultData {
+                root: fixture(),
+                path: PathBuf::from("/demo/Workspace"),
+                warning: String::new(),
+                elapsed: Duration::from_secs_f32(2.34),
+                options: Options::default(),
+            });
+            app.refresh();
+            if selected {
+                app.selected = Some(vec![0]);
+            }
+            let folder = PathBuf::from(&dir).join(name);
+            fs::create_dir_all(&folder).unwrap();
+            let mut textures: BTreeMap<String, (usize, usize, Vec<u8>)> = BTreeMap::new();
+            let mut meshes = vec![];
+            for _ in 0..3 {
+                let output = context.run(input(w, h), |c| app.render(c));
+                for (id, delta) in output.textures_delta.set {
+                    let key = format!("{id:?}");
+                    let egui::ImageData::Color(image) = delta.image;
+                    let [iw, ih] = image.size;
+                    let rgba: Vec<u8> = image.pixels.iter().flat_map(|p| p.to_array()).collect();
+                    if let Some([x, y]) = delta.pos {
+                        let (tw, _, bytes) = textures.get_mut(&key).unwrap();
+                        for row in 0..ih {
+                            let start = ((y + row) * *tw + x) * 4;
+                            bytes[start..start + iw * 4]
+                                .copy_from_slice(&rgba[row * iw * 4..(row + 1) * iw * 4]);
+                        }
+                    } else {
+                        textures.insert(key, (iw, ih, rgba));
+                    }
+                }
+                meshes=context.tessellate(output.shapes,output.pixels_per_point).into_iter().filter_map(|primitive|{if let egui::epaint::Primitive::Mesh(mesh)=primitive.primitive{Some(json!({"clip":[primitive.clip_rect.min.x,primitive.clip_rect.min.y,primitive.clip_rect.max.x,primitive.clip_rect.max.y],"texture":format!("{:?}",mesh.texture_id),"vertices":mesh.vertices.iter().map(|v|json!([v.pos.x,v.pos.y,v.uv.x,v.uv.y,v.color.to_array()])).collect::<Vec<_>>(),"indices":mesh.indices}))}else{None}}).collect();
+            }
+            let mut info = vec![];
+            for (n, (key, (tw, th, bytes))) in textures.into_iter().enumerate() {
+                let file = format!("texture-{n}.rgba");
+                fs::write(folder.join(&file), bytes).unwrap();
+                info.push(json!({"key":key,"w":tw,"h":th,"file":file}));
+            }
+            fs::write(
+                folder.join("draw.json"),
+                serde_json::to_vec(
+                    &json!({"w":w,"h":h,"meshes":meshes,"textures":info,"narrow":narrow}),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        }
     }
 }

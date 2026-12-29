@@ -1,4 +1,4 @@
-# Dust Desktop · v0.1
+# Dust Desktop · v0.2
 
 A small native, read-only desktop storage explorer for Windows, Linux and macOS.
 The interface is Rust + egui/eframe; all disk accounting is performed by the
@@ -12,12 +12,19 @@ Keep `dust-desktop.exe` and `dust.exe` in the same folder on Windows (without
 is requested, and no scan happens until you press the button.
 
 - Allocated disk usage vs apparent file length, with exact-byte JSON from Dust.
-- Largest-first table, segments showing the largest direct children, and search
-  through the **displayed** descendants. Double-click a branch to navigate;
-  Root/Up or breadcrumbs return to a parent.
+- Explorer layout with left-aligned paths, fixed size/share columns, sortable
+  rows, a proportional interactive storage map, and an entry inspector.
+- Search **displayed** descendants; double-click or keyboard Enter on an
+  expandable row to navigate. Up and breadcrumbs return to a parent.
+- System theme / dark / light, native system typography, compact collapsible
+  scan options and adaptive table/map view. Ctrl+O opens the folder picker;
+  Ctrl+F focuses search. Click or tab into an entry and press Enter to open
+  displayed folders. The map is independent of search and shows current-folder sizes.
 - Background scanning with elapsed time, cancellation, and visible errors.
-- Light/dark themes. Depth and entry limit are adjustable; same-filesystem is
-  enabled by default. Select a row to copy its path or scan it as a directory.
+- Depth and entry limit are adjustable; same-filesystem is enabled by default.
+  Select a row to copy its path or scan it as a directory. No file changes.
+  An entry without displayed children need not be a file; it may be a folder
+  whose children were excluded by display limits.
 
 ## Build from source
 
@@ -55,8 +62,14 @@ cargo test --locked --manifest-path desktop\Cargo.toml
 
 On Linux use `DUST_TEST_ENGINE="$PWD/target/debug/dust" cargo test --locked
 --manifest-path desktop/Cargo.toml`. Tests exercise exact JSON parsing, view
-navigation/search, the egui layout in a headless context, bounded output, and a
-real Dust scan of a temporary directory with a space and `&` in its name.
+navigation/search/sorting, proportional treemap layout, actual row-click and
+keyboard Enter in a headless egui context, responsive states, bounded output,
+and a real Dust scan of a temporary directory with a space and `&` in its name.
+See [DESIGN.md](DESIGN.md) for the design decisions. For headless visual QA,
+set `DUST_PREVIEW_DIR` before the tests to export real egui mesh/texture data
+using clearly synthetic fixture names. Optionally run the QA-only
+`python desktop/tools/render-preview.py <DUST_PREVIEW_DIR>` (NumPy and Pillow)
+to rasterize the draw data. The preview is not a Windows runtime test.
 
 ## Accuracy and safety
 
@@ -70,8 +83,7 @@ network feature in the GUI.
 Totals are *reported by Dust*, not a whole-drive free-space measurement. Actual
 filesystem accounting depends on platform, filesystem, permissions, hard links
 and sparse/compressed files. Directory metadata may count toward total. The
-result limit restricts display, not traversal; grey segments contain other or
-undisplayed entries. Search results may contain both parent and child, so don't
+result limit restricts display, not traversal; the neutral remainder in the map contains other or undisplayed entries or directory metadata. Search results may contain both parent and child, so don't
 sum them. Permissions failures can yield partial results; warnings are visible
 and a failed/cancelled rescan retains the previous result. Symlinks are not
 followed by default, and junction/reparse behavior remains Dust's own.
