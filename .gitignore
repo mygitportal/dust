@@ -10,3 +10,5 @@
 
 #ignore macos files
 .DS_Store
+/desktop/target/
+/desktop/dist/

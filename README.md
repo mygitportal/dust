@@ -3,6 +3,8 @@
 
 # Dust
 
+> **Desktop GUI in this fork:** [Dust Desktop (Rust + egui)](desktop/README.md) — native, read-only storage explorer powered by the unchanged Dust CLI. Windows build script included.
+
 du + rust = dust. Like du but more intuitive.
 
 # Why
