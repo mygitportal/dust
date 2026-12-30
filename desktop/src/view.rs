@@ -965,15 +965,46 @@ fn parent_row(
     list_id: egui::Id,
     p: Palette,
 ) -> Option<Action> {
-    let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::CLICK);
+    let width = ui.available_width();
+    let active = selected == Some(parent);
+    match up_row(ui, width, (22.0, 40.0), active, focused, true, p)? {
+        Up::Open => Some(Action::Open(parent.to_vec())),
+        Up::Select => {
+            focus_list(ui, list_id);
+            Some(Action::Select(parent.to_vec()))
+        }
+    }
+}
+/// What the user did on a ".." row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Up {
+    Select,
+    Open,
+}
+/// The ".." row both lists start with. `inset` is the arrow centre and the name start, so the
+/// row lines up with the list's own icons and names. Disabled rows show but take no clicks.
+pub fn up_row(
+    ui: &mut egui::Ui,
+    width: f32,
+    inset: (f32, f32),
+    active: bool,
+    focused: bool,
+    enabled: bool,
+    p: Palette,
+) -> Option<Up> {
+    let sense = if enabled {
+        Sense::CLICK
+    } else {
+        Sense::hover()
+    };
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(width, ROW_H), sense);
     #[cfg(test)]
     ui.ctx()
         .data_mut(|d| d.insert_temp(egui::Id::new("qa_parent_row"), r));
-    let active = selected == Some(parent);
     resp.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::WidgetType::SelectableLabel,
-            true,
+            enabled,
             active,
             "Parent folder",
         )
@@ -983,14 +1014,14 @@ fn parent_row(
     paint_row(paint, r, active, resp.hovered(), focused, p);
     glyph(
         paint,
-        Pos2::new(r.left() + 22.0, r.center().y),
+        Pos2::new(r.left() + inset.0, r.center().y),
         Glyph::Up,
         if active { p.accent } else { p.muted },
     );
     clipped_text(
         paint,
         Rect::from_min_max(
-            Pos2::new(r.left() + 40.0, r.top()),
+            Pos2::new(r.left() + inset.1, r.top()),
             Pos2::new(r.right() - 8.0, r.bottom()),
         ),
         "..",
@@ -999,17 +1030,18 @@ fn parent_row(
     );
     let mut action = None;
     if resp.double_clicked() {
-        action = Some(Action::Open(parent.to_vec()));
+        action = Some(Up::Open);
     } else if resp.clicked() {
-        focus_list(ui, list_id);
-        action = Some(Action::Select(parent.to_vec()));
+        action = Some(Up::Select);
     }
-    resp.context_menu(|ui| {
-        if ui.button("Open parent folder").clicked() {
-            action = Some(Action::Open(parent.to_vec()));
-            ui.close();
-        }
-    });
+    if enabled {
+        resp.context_menu(|ui| {
+            if ui.button("Open parent folder").clicked() {
+                action = Some(Up::Open);
+                ui.close();
+            }
+        });
+    }
     action
 }
 pub fn map(

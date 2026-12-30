@@ -2,7 +2,7 @@
 
 **Updated:** 2026-12-30 (WIB)  
 **Current version:** 0.4.0 beta (version number not bumped for the layout overhaul)  
-**Source baseline:** [2f0e3235b9a1061e91bb625df9d8367b7351076a](https://github.com/mygitportal/dust/commit/2f0e3235b9a1061e91bb625df9d8367b7351076a), branch `master`. Later work is on branch `mygitportal/koi`: `9783195` (Windows P0 fixes), `1380beb` (layout overhaul), `73928cc` (light accent contrast), `a2cab06` (Analyze storage re-layout) and the single-file build after them. None of it is pushed or merged.  
+**Source baseline:** [2f0e3235b9a1061e91bb625df9d8367b7351076a](https://github.com/mygitportal/dust/commit/2f0e3235b9a1061e91bb625df9d8367b7351076a), branch `master`. Later work is on branch `mygitportal/koi`: `9783195` (Windows P0 fixes), `1380beb` (layout overhaul), `73928cc` (light accent contrast), `a2cab06` (Analyze storage re-layout), `9b1f409` (single-file build) and the File manager ".." row after them. None of it is pushed or merged.  
 **Upstream CLI baseline:** bootandy/dust at `4ffd80333c4e812e5b2b111faf7ab0f736d86a0b` (du-dust 1.2.8, Apache-2.0).
 
 ## Purpose and current state
@@ -15,7 +15,7 @@ Build a lightweight native Windows-first file manager and storage analyzer in Ru
 | 0.2 | Explorer-style redesign, proportional treemap, adaptive light/dark layout |
 | 0.3 | Double-click folders, scan-on-demand for undisplayed leaves, cached Back/Forward |
 | 0.4 | Separate live File Manager mode, drive navigation, selection, native Windows operations, properties |
-| 0.4 (layout overhaul, unreleased) | One 44 px navbar with mode tabs, the same location bar in both modes, grouped command bar with a "More" overflow, breadcrumb headings, shared 32 px table rhythm with sort carets, keyboard row navigation, accessible names and values for UI Automation, Windows font fallback for non-Latin names. Analyze storage: list and map at the top, a one-line folder summary below them, warnings in the status line, a ".." parent row and row context menus |
+| 0.4 (layout overhaul, unreleased) | One 44 px navbar with mode tabs, the same location bar in both modes, grouped command bar with a "More" overflow, breadcrumb headings, shared 32 px table rhythm with sort carets, keyboard row navigation, accessible names and values for UI Automation, Windows font fallback for non-Latin names. Analyze storage: list and map at the top, a one-line folder summary below them, warnings in the status line, a ".." parent row in both lists (none at a scan root or drive root) and row context menus |
 | 0.4 (single file, unreleased) | `dust-desktop.exe` carries the Dust engine (`bundled-engine` feature) and a static C runtime, so it runs alone. The engine is extracted per user and checked byte for byte before each scan |
 
 The app already supports live folder browsing, Back/Forward/Up, refresh, path entry, breadcrumbs, multi-selection with mouse and keyboard, sorting/filtering, hidden files, context menus, copy/cut/paste, rename, new folder, recycle, properties, Open in Explorer, and scanning a selected folder. Analysis is read-only. File operations are explicit user actions; no background mutation.
@@ -65,6 +65,12 @@ Remove-Item Env:DUST_NATIVE_SMOKE
 Linux: use the same cargo commands, with `DUST_TEST_ENGINE="$PWD/target/debug/dust"` for the tests. Native Windows transfer, rename, recycle and file launching are disabled on Linux/macOS in this version. See [desktop README](desktop/README.md) for the full build/setup guide.
 
 ## Verified baseline and open testing gaps
+
+### File manager ".." row, 2026-12-30
+
+- Owner decisions: the File manager list starts with ".." like Analyze storage; Analyze storage keeps no ".." at the scan root. Both lists share one row widget (`view::up_row`).
+- 35/35 desktop tests passed, including two new ones: ".." opens the parent by Enter and double-click, Ctrl+A and Shift ranges never include it, a Ctrl click on it keeps the selection, and it shows in an empty folder but not at a drive root. `cargo fmt --check` passed; clippy reports nothing on the changed lines.
+- In the release single exe on Windows: ".." was the first row in the home folder and the test folder, a click selected it, Enter and a real double-click opened the parent, Home moved from an entry to ".." and Down back, Ctrl+A selected 9 of 9 entries without "..", and `C:\` showed no "..".
 
 ### Single-file build, 2026-12-30
 

@@ -52,6 +52,10 @@ stays in one place.
 - Drive list, Home, Back / Forward / Up, editable address (Ctrl+L), Refresh (F5).
   The breadcrumb above the list opens any parent folder. History reloads live
   directory data. Double-click folders or press Enter to navigate.
+- The list starts with a `..` row, except at a drive root: double-click it or
+  press Enter to open the parent folder. It can hold the keyboard cursor but is
+  never selected, so Ctrl+A, Cut, Copy and Recycle never include the parent
+  folder. A Shift range stops at the first entry.
 - Filter (Ctrl+F), hidden/system items toggle, sortable name/type/apparent-size/
   modified columns, Ctrl+click and Shift+click selection, Ctrl+A select visible.
   Arrow keys, Home/End and Page Up/Down move the selection; Shift extends it.
@@ -144,7 +148,7 @@ On Linux use `DUST_TEST_ENGINE="$PWD/target/debug/dust" cargo test --locked
 --manifest-path desktop/Cargo.toml`. Tests exercise exact JSON parsing, view
 navigation/search/sorting, proportional treemap layout, actual row-click, double-click, keyboard Enter, arrow keys and Alt+Left/Right in a headless egui context, bounded navigation history, responsive states, bounded output,
 extraction, repair and locking of the embedded engine, and a real Dust scan of a temporary directory with a space and `&` in its name.
-File-manager tests cover live directory changes, cached filtering and multi-select, actual pointer double-click navigation, keyboard row movement with Shift ranges, breadcrumbs, name validation, collision/no-self-transfer and symbolic-link guards.
+File-manager tests cover live directory changes, cached filtering and multi-select, actual pointer double-click navigation, keyboard row movement with Shift ranges, the `..` row, breadcrumbs, name validation, collision/no-self-transfer and symbolic-link guards.
 
 Windows-only native tests are opt-in and use disposable temporary folders:
 

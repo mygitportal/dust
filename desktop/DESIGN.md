@@ -37,6 +37,7 @@ Both modes use the same frame, so switching modes only changes the content.
 - Layout: the same navbar and location bar in both modes, so Back/Forward/Up and the address never move when the mode changes.
 - Analyze storage summary below the list: the owner asked for the list and map to start at the top; the folder name, size and share take one 42 px line instead of a 210 px header.
 - Warnings in the status line: "Display limit reached" opens Scan options and "N Dust warnings" opens the details, so they stay visible without a stack of warning rows.
+- ".." rows: the owner asked for the same way up in both lists. The analyzer shows none at the scan root, because the folder above was never scanned and a single click should not start a large scan (owner's choice).
 - Command bar: frameless text commands in groups (create, clipboard, item, location) keep nine actions on one 38 px row without a wall of boxes.
 - Typography: Segoe UI is the host face Windows users already read; 14 px body, 15 to 17 px section, breadcrumb and summary headings, 22 px for the selected entry's size.
 - Spacing: 16 px panel margins and 6 px vertical item spacing; at 1600 x 900 the first list row is at y 148 (y 441 before the overhaul).
@@ -50,7 +51,10 @@ measurement. The left rail is a compact list of real places and drive letters;
 no storage capacity is invented. The shared location bar and a grouped command
 bar expose core file actions. A virtualized table has a restrained selection
 marker and fixed type/size/modified columns; smaller windows hide optional
-columns instead of overflowing. The visible-row filter and sort are cached. The
+columns instead of overflowing. The list starts with the same ".." row as
+Analyze storage, except at a drive root; it takes the cursor but never the
+selection, so select-all, the clipboard and recycle cannot reach the parent
+folder. The visible-row filter and sort are cached. The
 file clipboard and selection count are stated in the bottom bar. Native
 operations retain Windows progress/error dialogs; a named confirmation precedes
 recycle and file opening. New folders, rename and properties use modal dialogs,

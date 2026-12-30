@@ -493,6 +493,32 @@ impl Files {
         }
         self.cursor = Some(path);
     }
+    /// The ".." row: a click puts the cursor there, opening goes up. It never joins the
+    /// selection, so select-all, the clipboard and recycle never reach the parent folder.
+    fn up_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        up: &Path,
+        width: f32,
+        focused: bool,
+        busy: bool,
+        p: Palette,
+    ) -> Option<Action> {
+        let active = self.cursor.as_deref() == Some(up) && self.selection.is_empty();
+        match view::up_row(ui, width, (20.0, 36.0), active, focused, !busy, p)? {
+            view::Up::Open => Some(Action::Go(up.to_path_buf(), Travel::New)),
+            view::Up::Select => {
+                // A Ctrl or Shift click must not drop a selection the user is building.
+                if ui.input(|i| i.modifiers.is_none()) {
+                    self.selection.clear();
+                    self.anchor = None;
+                    self.cursor = Some(up.to_path_buf());
+                }
+                view::focus_list(ui, egui::Id::new(FILE_LIST));
+                None
+            }
+        }
+    }
     fn can_mutate(&self) -> bool {
         cfg!(windows)
             && !self.busy()
@@ -743,6 +769,13 @@ impl Files {
         let can_operate = self.can_mutate() && self.dialog.is_none();
         let one = selected.len() == 1;
         let current = self.path().map(Path::to_path_buf);
+        // The ".." row leads to the folder above. It can hold the cursor, never the selection.
+        let up = current
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf);
+        let offset = usize::from(up.is_some());
+        let on_up = up.is_some() && self.cursor == up;
         let ready = !busy && self.current.is_some() && self.dialog.is_none();
         let list_id = egui::Id::new(FILE_LIST);
         let text_focus = ctx.memory(|m| {
@@ -776,8 +809,13 @@ impl Files {
             if key(egui::Modifiers::ALT, egui::Key::Enter) {
                 action = Some(Action::Properties);
             }
-            if list_keys && one && key(egui::Modifiers::NONE, egui::Key::Enter) {
-                action = Some(Action::Open(selected[0].path.clone()));
+            let up_only = on_up && self.selection.is_empty();
+            if list_keys && (one || up_only) && key(egui::Modifiers::NONE, egui::Key::Enter) {
+                action = if up_only {
+                    up.clone().map(|p| Action::Go(p, Travel::New))
+                } else {
+                    Some(Action::Open(selected[0].path.clone()))
+                };
             }
             if key(egui::Modifiers::ALT, egui::Key::ArrowLeft) {
                 if let Some(p) = self.back.last() {
@@ -799,13 +837,29 @@ impl Files {
                     action = Some(Action::Go(p.clone(), Travel::Refresh));
                 }
             }
-            let cursor = self
-                .cursor
-                .as_ref()
-                .and_then(|c| visible.iter().position(|e| &e.path == c));
-            if let Some((i, extend)) = view::list_step(ctx, list_id, visible.len(), cursor) {
-                self.step_to(i, extend, &visible);
-                view::reveal(ctx, list_id, i);
+            let cursor = if on_up {
+                Some(0)
+            } else {
+                self.cursor
+                    .as_ref()
+                    .and_then(|c| visible.iter().position(|e| &e.path == c))
+                    .map(|i| i + offset)
+            };
+            let rows = visible.len() + offset;
+            if let Some((i, extend)) = view::list_step(ctx, list_id, rows, cursor) {
+                if i >= offset {
+                    self.step_to(i - offset, extend, &visible);
+                    view::reveal(ctx, list_id, i);
+                } else if !extend {
+                    self.selection.clear();
+                    self.anchor = None;
+                    self.cursor = up.clone();
+                    view::reveal(ctx, list_id, 0);
+                } else if !on_up && !visible.is_empty() {
+                    // A Shift range stops at the first entry; ".." is never selected.
+                    self.step_to(0, true, &visible);
+                    view::reveal(ctx, list_id, offset);
+                }
             }
         }
         // Location bar: same order as Analyze storage, plus Refresh for live listings.
@@ -1112,33 +1166,52 @@ impl Files {
                         ctx.request_repaint();
                     }
                 }
-                if visible.is_empty() && !busy {
+                let note = if current.is_none() {
+                    "Choose a drive or folder."
+                } else if self.filter.is_empty() {
+                    "No visible items in this folder. Create a folder or turn on Hidden."
+                } else {
+                    "No matching items. Clear the filter."
+                };
+                let empty = visible.is_empty() && !busy;
+                if empty && up.is_none() {
                     ui.add_space(20.0);
-                    view::label(
-                        ui,
-                        if current.is_none() {
-                            "Choose a drive or folder."
-                        } else if self.filter.is_empty() {
-                            "No visible items in this folder. Create a folder or turn on Hidden."
-                        } else {
-                            "No matching items. Clear the filter."
-                        },
-                        p,
-                    );
+                    view::label(ui, note, p);
                     return;
                 }
                 let list_focused = view::list_focus(ui, list_id, "Files in this folder");
-                let cursor = self
-                    .cursor
-                    .as_ref()
-                    .and_then(|c| visible.iter().position(|e| &e.path == c));
+                let cursor = if up.is_some() && self.cursor == up {
+                    Some(0)
+                } else {
+                    self.cursor
+                        .as_ref()
+                        .and_then(|c| visible.iter().position(|e| &e.path == c))
+                        .map(|i| i + offset)
+                };
+                if let (true, Some(up)) = (empty, up.as_deref()) {
+                    // Keep the way up visible above the empty-folder note.
+                    let focused = list_focused && cursor == Some(0);
+                    if let Some(a) = self.up_row(ui, up, w - 6., focused, busy, p) {
+                        action = Some(a);
+                    }
+                    ui.add_space(16.0);
+                    view::label(ui, note, p);
+                    return;
+                }
                 view::rows(
                     ui,
                     list_id,
                     ("file_rows", current.clone()),
-                    visible.len(),
+                    visible.len() + offset,
                     |ui, i| {
-                        let e = &visible[i];
+                        if let (0, Some(up)) = (i, up.as_deref()) {
+                            let focused = list_focused && cursor == Some(0);
+                            if let Some(a) = self.up_row(ui, up, w - 6., focused, busy, p) {
+                                action = Some(a);
+                            }
+                            return;
+                        }
+                        let e = &visible[i - offset];
                         let is_selected = self.selection.contains(&e.path);
                         let (rect, _) =
                             ui.allocate_exact_size(Vec2::new(w - 6., view::ROW_H), Sense::hover());
@@ -1148,7 +1221,7 @@ impl Files {
                             Sense::CLICK,
                         );
                         #[cfg(test)]
-                        if i == 0 {
+                        if i == offset {
                             self.first_row = Some(rect);
                         }
                         let size = if e.dir || e.link {
@@ -1558,6 +1631,9 @@ mod tests {
         };
         frame(&mut x, vec![]);
         frame(&mut x, vec![key(egui::Key::ArrowDown, false)]);
+        assert!(x.selection.is_empty(), "the first row is ..");
+        assert_eq!(x.cursor.as_deref(), t.path().parent());
+        frame(&mut x, vec![key(egui::Key::ArrowDown, false)]);
         assert_eq!(names(&x), ["a"]);
         frame(&mut x, vec![key(egui::Key::ArrowDown, false)]);
         assert_eq!(names(&x), ["b"]);
@@ -1569,10 +1645,160 @@ mod tests {
             ],
         );
         assert_eq!(names(&x), ["b", "c", "d"]);
+        // A Shift range stops at the first entry instead of taking in "..".
+        frame(&mut x, vec![key(egui::Key::Home, true)]);
+        assert_eq!(names(&x), ["a", "b"]);
         frame(&mut x, vec![key(egui::Key::Home, false)]);
-        assert_eq!(names(&x), ["a"]);
+        assert!(x.selection.is_empty());
+        assert_eq!(x.cursor.as_deref(), t.path().parent());
         frame(&mut x, vec![key(egui::Key::End, false)]);
         assert_eq!(names(&x), ["d"]);
+    }
+    #[test]
+    fn parent_row_goes_up_and_never_joins_the_selection() {
+        let t = tempfile::tempdir().unwrap();
+        let inner = t.path().join("Folder A");
+        fs::create_dir(&inner).unwrap();
+        for n in ["a", "b"] {
+            fs::write(inner.join(n), n).unwrap();
+        }
+        let mut x = Files::default();
+        x.apply_listing(Travel::New, list(inner.clone()).unwrap());
+        x.drives = vec![t.path().into()];
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx);
+        theme::apply(&ctx, true);
+        let frame = |x: &mut Files, time: f64, events: Vec<egui::Event>, mods| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1320., 700.))),
+                    time: Some(time),
+                    modifiers: mods,
+                    events,
+                    ..Default::default()
+                },
+                |c| {
+                    x.render(c, Palette::new(true));
+                },
+            );
+        };
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let none = egui::Modifiers::NONE;
+        let settle = |x: &mut Files| {
+            let end = std::time::Instant::now() + Duration::from_secs(3);
+            while x.busy() && std::time::Instant::now() < end {
+                x.poll(&ctx);
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        frame(&mut x, 0.0, vec![], none);
+        frame(&mut x, 0.05, vec![], none);
+        let up = ctx
+            .data(|d| d.get_temp::<Rect>(egui::Id::new("qa_parent_row")))
+            .expect("a .. row above the entries");
+        assert!(up.bottom() <= x.first_row.unwrap().top() + 0.5);
+        // Home puts the cursor on ".."; Shift cannot select it, Ctrl+A selects only entries.
+        frame(&mut x, 0.1, vec![key(egui::Key::Home, none)], none);
+        assert_eq!(x.cursor.as_deref(), Some(t.path()));
+        frame(
+            &mut x,
+            0.15,
+            vec![key(egui::Key::ArrowUp, egui::Modifiers::SHIFT)],
+            none,
+        );
+        assert!(x.selection.is_empty());
+        assert_eq!(x.cursor.as_deref(), Some(t.path()));
+        frame(
+            &mut x,
+            0.2,
+            vec![key(egui::Key::A, egui::Modifiers::CTRL)],
+            none,
+        );
+        assert_eq!(
+            x.selection,
+            BTreeSet::from([inner.join("a"), inner.join("b")])
+        );
+        // A Ctrl click on ".." keeps the selection; Enter with a selection does not go up.
+        let pos = up.left_center() + Vec2::new(90.0, 0.0);
+        let btn = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::CTRL,
+        };
+        let ctrl = egui::Modifiers::CTRL;
+        frame(
+            &mut x,
+            0.3,
+            vec![egui::Event::PointerMoved(pos), btn(true)],
+            ctrl,
+        );
+        frame(&mut x, 0.33, vec![btn(false)], ctrl);
+        assert!(
+            ctx.memory(|m| m.has_focus(egui::Id::new(FILE_LIST))),
+            "the click landed"
+        );
+        assert_eq!(x.selection.len(), 2);
+        frame(&mut x, 0.4, vec![key(egui::Key::Enter, none)], none);
+        assert!(!x.busy() && x.path() == Some(inner.as_path()));
+        // Enter on ".." alone opens the parent folder.
+        frame(&mut x, 0.5, vec![key(egui::Key::Home, none)], none);
+        assert!(x.selection.is_empty());
+        frame(&mut x, 0.55, vec![key(egui::Key::Enter, none)], none);
+        settle(&mut x);
+        assert_eq!(x.path(), Some(t.path()), "{}", x.error);
+        // So does a double-click.
+        x.apply_listing(Travel::New, list(inner.clone()).unwrap());
+        frame(&mut x, 1.0, vec![], none);
+        frame(&mut x, 1.05, vec![], none);
+        let btn = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: none,
+        };
+        frame(
+            &mut x,
+            1.1,
+            vec![egui::Event::PointerMoved(pos), btn(true)],
+            none,
+        );
+        frame(&mut x, 1.13, vec![btn(false)], none);
+        frame(&mut x, 1.2, vec![btn(true)], none);
+        frame(&mut x, 1.23, vec![btn(false)], none);
+        settle(&mut x);
+        assert_eq!(x.path(), Some(t.path()), "{}", x.error);
+    }
+    #[test]
+    fn parent_row_shows_in_an_empty_folder_but_not_at_a_root() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().ancestors().last().unwrap().to_path_buf();
+        let empty = Listing {
+            path: root.clone(),
+            rows: vec![],
+            index: HashMap::new(),
+            warning: String::new(),
+        };
+        for (listing, expected) in [(list(t.path().into()).unwrap(), true), (empty, false)] {
+            let mut x = Files::default();
+            x.apply_listing(Travel::New, listing);
+            let ctx = egui::Context::default();
+            theme::install_fonts(&ctx);
+            let _ = ctx.run(egui::RawInput::default(), |c| {
+                x.render(c, Palette::new(true));
+            });
+            let shown = ctx
+                .data(|d| d.get_temp::<Rect>(egui::Id::new("qa_parent_row")))
+                .is_some();
+            assert_eq!(shown, expected, "{}", x.address);
+        }
+        assert!(root.parent().is_none());
     }
     #[test]
     fn breadcrumbs_start_at_the_root() {
