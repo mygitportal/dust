@@ -6,6 +6,13 @@ use crate::{
 use eframe::egui::{
     self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2,
 };
+
+/// Both tables share one row rhythm so the two modes read as one application.
+pub const ROW_H: f32 = 32.0;
+pub const HEADER_H: f32 = 28.0;
+pub const EXPLORER_LIST: &str = "explorer_list";
+pub const VERSION: &str = concat!("Dust Desktop ", env!("CARGO_PKG_VERSION"));
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     Select(Vec<usize>),
@@ -23,14 +30,6 @@ pub enum Sort {
     NameReverse,
 }
 impl Sort {
-    pub fn title(self) -> &'static str {
-        match self {
-            Self::Largest => "Largest first",
-            Self::Smallest => "Smallest first",
-            Self::Name => "Name A–Z",
-            Self::NameReverse => "Name Z–A",
-        }
-    }
     pub fn apply(self, rows: &mut [Row]) {
         match self {
             Self::Largest => {
@@ -57,10 +56,20 @@ impl Sort {
 pub fn label(ui: &mut egui::Ui, t: impl Into<String>, p: Palette) {
     ui.label(RichText::new(t.into()).size(13.0).color(p.muted));
 }
+pub fn caption(ui: &mut egui::Ui, t: impl Into<String>, p: Palette) -> egui::Response {
+    ui.add(egui::Label::new(RichText::new(t.into()).size(12.0).color(p.muted)).truncate())
+}
 pub fn title(ui: &mut egui::Ui, t: impl Into<String>, p: Palette) {
     ui.label(
         RichText::new(t.into())
-            .font(crate::theme::heading(20.0))
+            .font(crate::theme::heading(18.0))
+            .color(p.text),
+    );
+}
+pub fn section(ui: &mut egui::Ui, t: impl Into<String>, p: Palette) {
+    ui.label(
+        RichText::new(t.into())
+            .font(crate::theme::heading(15.0))
             .color(p.text),
     );
 }
@@ -70,11 +79,515 @@ pub fn primary(ui: &mut egui::Ui, text: &str, enabled: bool, p: Palette) -> egui
         egui::Button::new(RichText::new(text).color(p.accent_ink).strong())
             .fill(p.accent)
             .stroke(Stroke::NONE)
-            .min_size(Vec2::new(92.0, 34.0)),
+            .min_size(Vec2::new(96.0, 30.0)),
     )
 }
-pub fn flat(ui: &mut egui::Ui, t: &str) -> egui::Response {
-    ui.add(egui::Button::new(t).frame(false))
+/// A toolbar command: text only, framed while hovered, pressed or focused.
+pub fn command(ui: &mut egui::Ui, text: &str, enabled: bool, tip: &str) -> egui::Response {
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(text)
+            .frame_when_inactive(false)
+            .min_size(Vec2::new(0.0, 30.0)),
+    )
+    .on_hover_text(tip)
+    .on_disabled_hover_text(tip)
+}
+/// Width a framed button needs for `text`, for planning one-row toolbars.
+pub fn button_width(ui: &egui::Ui, text: &str) -> f32 {
+    let w = ui.fonts(|f| {
+        f.layout_no_wrap(text.to_owned(), FontId::proportional(14.0), Color32::WHITE)
+            .size()
+            .x
+    });
+    w + ui.spacing().button_padding.x * 2.0
+}
+/// Screen readers and UI Automation set a field's whole value, which egui's TextEdit ignores.
+/// Call before adding the field with the same `id`; returns true when the text changed.
+pub fn accept_value(ui: &egui::Ui, id: egui::Id, text: &mut String) -> bool {
+    use egui::accesskit::{Action, ActionData};
+    let mut changed = false;
+    ui.input(|i| {
+        for r in i.accesskit_action_requests(id, Action::SetValue) {
+            if let Some(ActionData::Value(v)) = &r.data {
+                *text = v.to_string();
+                changed = true;
+            }
+        }
+    });
+    changed
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Glyph {
+    Back,
+    Forward,
+    Up,
+    Refresh,
+}
+fn glyph(painter: &egui::Painter, c: Pos2, g: Glyph, color: Color32) {
+    let s = Stroke::new(1.6_f32, color);
+    let line = |a: [f32; 2], b: [f32; 2]| {
+        painter.line_segment([c + Vec2::from(a), c + Vec2::from(b)], s);
+    };
+    match g {
+        Glyph::Back => {
+            line([6.0, 0.0], [-6.0, 0.0]);
+            line([-6.0, 0.0], [-1.5, -4.5]);
+            line([-6.0, 0.0], [-1.5, 4.5]);
+        }
+        Glyph::Forward => {
+            line([-6.0, 0.0], [6.0, 0.0]);
+            line([6.0, 0.0], [1.5, -4.5]);
+            line([6.0, 0.0], [1.5, 4.5]);
+        }
+        Glyph::Up => {
+            line([0.0, 6.0], [0.0, -6.0]);
+            line([0.0, -6.0], [-4.5, -1.5]);
+            line([0.0, -6.0], [4.5, -1.5]);
+        }
+        Glyph::Refresh => {
+            let (start, sweep) = (-40.0_f32, 280.0_f32);
+            let pts: Vec<Pos2> = (0..=24)
+                .map(|i| {
+                    let a = (start + sweep * i as f32 / 24.0).to_radians();
+                    c + Vec2::new(a.cos(), a.sin()) * 5.5
+                })
+                .collect();
+            let end = pts[pts.len() - 1];
+            painter.add(egui::Shape::line(pts, s));
+            let a = (start + sweep).to_radians();
+            let t = Vec2::new(-a.sin(), a.cos());
+            let n = Vec2::new(a.cos(), a.sin());
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    end + t * 3.5,
+                    end - t * 1.5 - n * 3.5,
+                    end - t * 1.5 + n * 3.5,
+                ],
+                color,
+                Stroke::NONE,
+            ));
+        }
+    }
+}
+/// Square navigation button with a code-drawn arrow, an accessible name and its shortcut.
+pub fn nav(
+    ui: &mut egui::Ui,
+    g: Glyph,
+    enabled: bool,
+    name: &str,
+    keys: &str,
+    p: Palette,
+) -> egui::Response {
+    let resp = ui
+        .add_enabled_ui(enabled, |ui| {
+            ui.allocate_response(Vec2::splat(30.0), Sense::click())
+        })
+        .inner;
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, resp.enabled(), name));
+    let r = resp.rect;
+    let painter = ui.painter();
+    if resp.enabled() && resp.is_pointer_button_down_on() {
+        painter.rect_filled(r, 5.0, p.selected);
+    } else if resp.enabled() && resp.hovered() {
+        painter.rect_filled(r, 5.0, p.hover);
+    }
+    if resp.has_focus() {
+        painter.rect_stroke(r, 5.0, Stroke::new(2.0_f32, p.accent), StrokeKind::Inside);
+    }
+    let color = if resp.enabled() {
+        p.text
+    } else {
+        p.muted.gamma_multiply(0.5)
+    };
+    glyph(painter, r.center(), g, color);
+    let tip = format!("{name} ({keys})");
+    resp.on_hover_text(tip.as_str()).on_disabled_hover_text(tip)
+}
+/// Top-level mode tab. The accent underline marks the active mode.
+pub fn tab(
+    ui: &mut egui::Ui,
+    text: &str,
+    selected: bool,
+    enabled: bool,
+    height: f32,
+    p: Palette,
+) -> egui::Response {
+    let galley = ui.painter().layout_no_wrap(
+        text.to_owned(),
+        FontId::proportional(14.0),
+        Color32::PLACEHOLDER,
+    );
+    let size = Vec2::new(galley.size().x + 26.0, height);
+    let resp = ui
+        .add_enabled_ui(enabled, |ui| ui.allocate_response(size, Sense::click()))
+        .inner;
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            resp.enabled(),
+            selected,
+            text,
+        )
+    });
+    let r = resp.rect;
+    let painter = ui.painter();
+    if resp.enabled() && resp.hovered() && !selected {
+        painter.rect_filled(r.shrink2(Vec2::new(0.0, 7.0)), 5.0, p.hover);
+    }
+    if resp.has_focus() {
+        painter.rect_stroke(
+            r.shrink2(Vec2::new(0.0, 7.0)),
+            5.0,
+            Stroke::new(2.0_f32, p.accent),
+            StrokeKind::Inside,
+        );
+    }
+    let color = if !resp.enabled() {
+        p.muted.gamma_multiply(0.6)
+    } else if selected {
+        p.text
+    } else {
+        p.muted
+    };
+    painter.galley(r.center() - galley.size() * 0.5, galley, color);
+    if selected {
+        painter.rect_filled(
+            Rect::from_min_max(
+                Pos2::new(r.left() + 6.0, r.bottom() - 2.0),
+                Pos2::new(r.right() - 6.0, r.bottom()),
+            ),
+            0.0,
+            p.accent,
+        );
+    }
+    resp
+}
+/// A place in the side list. It uses the same selection marker as table rows.
+pub fn place(
+    ui: &mut egui::Ui,
+    text: &str,
+    active: bool,
+    enabled: bool,
+    p: Palette,
+) -> egui::Response {
+    let size = Vec2::new(ui.available_width(), 30.0);
+    let resp = ui
+        .add_enabled_ui(enabled, |ui| ui.allocate_response(size, Sense::click()))
+        .inner;
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            resp.enabled(),
+            active,
+            text,
+        )
+    });
+    let r = resp.rect;
+    let painter = ui.painter();
+    if active {
+        painter.rect_filled(r, 4.0, p.selected);
+        painter.rect_filled(
+            Rect::from_min_size(
+                r.min + Vec2::new(0.0, 6.0),
+                Vec2::new(3.0, r.height() - 12.0),
+            ),
+            1.5,
+            p.accent,
+        );
+    } else if resp.enabled() && resp.hovered() {
+        painter.rect_filled(r, 4.0, p.hover);
+    }
+    if resp.has_focus() {
+        painter.rect_stroke(r, 4.0, Stroke::new(2.0_f32, p.accent), StrokeKind::Inside);
+    }
+    clipped_text(
+        painter,
+        Rect::from_min_max(r.min + Vec2::new(12.0, 0.0), r.max - Vec2::new(6.0, 0.0)),
+        text,
+        14.0,
+        if resp.enabled() { p.text } else { p.muted },
+    );
+    resp
+}
+/// Status line: `right` stays visible and `left` truncates into the remaining width.
+pub fn status(ui: &mut egui::Ui, right: &str, p: Palette, left: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            caption(ui, right, p);
+            ui.add_space(16.0);
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), left);
+        });
+    });
+}
+pub fn chevron(ui: &mut egui::Ui, p: Palette) {
+    let (r, _) = ui.allocate_exact_size(Vec2::new(10.0, 20.0), Sense::hover());
+    let c = r.center();
+    let s = Stroke::new(1.3_f32, p.muted);
+    ui.painter()
+        .line_segment([c + Vec2::new(-2.0, -4.0), c + Vec2::new(2.0, 0.0)], s);
+    ui.painter()
+        .line_segment([c + Vec2::new(2.0, 0.0), c + Vec2::new(-2.0, 4.0)], s);
+}
+/// A parent folder in a breadcrumb trail. Long names truncate so the current folder keeps its room.
+pub fn crumb(ui: &mut egui::Ui, text: &str, tip: &str, p: Palette) -> egui::Response {
+    ui.scope(|ui| {
+        ui.set_max_width(180.0);
+        ui.add(
+            egui::Button::new(RichText::new(text).color(p.muted))
+                .frame_when_inactive(false)
+                .truncate()
+                .min_size(Vec2::new(0.0, 26.0)),
+        )
+    })
+    .inner
+    .on_hover_text(tip)
+}
+/// Give a value control (such as a DragValue) the visible label as its accessible name.
+pub fn name_value(resp: &egui::Response, name: &str, value: f64) {
+    resp.widget_info(|| {
+        let mut info = egui::WidgetInfo::new(egui::WidgetType::DragValue);
+        info.label = Some(name.to_owned());
+        info.value = Some(value);
+        info
+    });
+}
+fn caret(painter: &egui::Painter, c: Pos2, ascending: bool, color: Color32) {
+    let pts = if ascending {
+        vec![
+            c + Vec2::new(0.0, -2.5),
+            c + Vec2::new(4.0, 2.0),
+            c + Vec2::new(-4.0, 2.0),
+        ]
+    } else {
+        vec![
+            c + Vec2::new(-4.0, -2.0),
+            c + Vec2::new(4.0, -2.0),
+            c + Vec2::new(0.0, 2.5),
+        ]
+    };
+    painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+}
+/// Sortable column heading. `inset` left-aligns the label; `None` right-aligns it.
+/// `sorted` is `Some(ascending)` for the active column.
+pub fn header_cell(
+    ui: &egui::Ui,
+    rect: Rect,
+    id: egui::Id,
+    text: &str,
+    inset: Option<f32>,
+    sorted: Option<bool>,
+    p: Palette,
+) -> egui::Response {
+    let resp = ui.interact(rect, id, Sense::click());
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Button,
+            true,
+            format!("Sort by {}", text.to_lowercase()),
+        )
+    });
+    let painter = ui.painter();
+    if resp.hovered() {
+        painter.rect_filled(rect, 3.0, p.hover);
+    }
+    if resp.has_focus() {
+        painter.rect_stroke(
+            rect,
+            3.0,
+            Stroke::new(2.0_f32, p.accent),
+            StrokeKind::Inside,
+        );
+    }
+    let color = if resp.hovered() || sorted.is_some() {
+        p.text
+    } else {
+        p.muted
+    };
+    let galley = painter.layout_no_wrap(
+        text.to_owned(),
+        FontId::proportional(12.5),
+        Color32::PLACEHOLDER,
+    );
+    let (w, h) = (galley.size().x, galley.size().y);
+    let y = rect.center().y;
+    let (x, caret_x) = match inset {
+        Some(left) => (rect.left() + left, rect.left() + left + w + 9.0),
+        None => (rect.right() - 8.0 - w, rect.right() - 8.0 - w - 9.0),
+    };
+    painter
+        .with_clip_rect(rect)
+        .galley(Pos2::new(x, y - h * 0.5), galley, color);
+    if let Some(ascending) = sorted {
+        caret(painter, Pos2::new(caret_x, y), ascending, color);
+    }
+    resp
+}
+/// Selected rows get a fill plus an accent edge, so selection is not carried by hue alone.
+pub fn paint_row(
+    painter: &egui::Painter,
+    r: Rect,
+    selected: bool,
+    hovered: bool,
+    focused: bool,
+    p: Palette,
+) {
+    if selected {
+        painter.rect_filled(r, 0.0, p.selected);
+        painter.rect_filled(
+            Rect::from_min_size(r.min, Vec2::new(3.0, r.height())),
+            0.0,
+            p.accent,
+        );
+    } else if hovered {
+        painter.rect_filled(r, 0.0, p.hover);
+    }
+    if focused {
+        painter.rect_stroke(
+            r.shrink(1.0),
+            2.0,
+            Stroke::new(1.5_f32, p.accent),
+            StrokeKind::Inside,
+        );
+    }
+    painter.line_segment(
+        [r.left_bottom(), r.right_bottom()],
+        Stroke::new(0.6_f32, p.line),
+    );
+}
+
+#[derive(Clone, Copy, Default)]
+struct ListView {
+    offset: f32,
+    height: f32,
+    reveal: Option<usize>,
+}
+impl ListView {
+    fn target(&self, i: usize) -> Option<f32> {
+        let top = i as f32 * ROW_H;
+        let bottom = top + ROW_H;
+        if top < self.offset {
+            Some(top)
+        } else if self.height > 0.0 && bottom > self.offset + self.height {
+            Some(bottom - self.height)
+        } else {
+            None
+        }
+    }
+}
+/// A table is one focus stop; rows are click targets inside it.
+/// Returns whether the list has keyboard focus this frame.
+pub fn list_focus(ui: &egui::Ui, id: egui::Id, name: &str) -> bool {
+    let list = ui.interact(
+        ui.available_rect_before_wrap(),
+        id,
+        Sense::focusable_noninteractive(),
+    );
+    list.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, name));
+    let focused = list.has_focus();
+    if focused {
+        // Arrow keys move the selection here instead of moving focus to a neighbour.
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                id,
+                egui::EventFilter {
+                    vertical_arrows: true,
+                    horizontal_arrows: true,
+                    tab: false,
+                    escape: false,
+                },
+            )
+        });
+    }
+    focused
+}
+/// Arrow keys, Home/End and Page Up/Down for a list that has focus, or when nothing else does.
+/// Returns the new row and whether Shift was held.
+pub fn list_step(
+    ctx: &egui::Context,
+    id: egui::Id,
+    len: usize,
+    current: Option<usize>,
+) -> Option<(usize, bool)> {
+    if len == 0 || !ctx.memory(|m| m.has_focus(id) || m.focused().is_none()) {
+        return None;
+    }
+    let page = ctx
+        .data(|d| d.get_temp::<ListView>(id.with("view")))
+        .map_or(10, |v| {
+            ((v.height / ROW_H) as usize).saturating_sub(1).max(1)
+        });
+    let last = len - 1;
+    let mut cur = current;
+    let mut step = None;
+    ctx.input_mut(|i| {
+        i.events.retain(|e| {
+            let egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } = e
+            else {
+                return true;
+            };
+            if modifiers.alt || modifiers.ctrl || modifiers.command {
+                return true;
+            }
+            let next = match key {
+                egui::Key::ArrowDown => cur.map_or(0, |c| (c + 1).min(last)),
+                egui::Key::ArrowUp => cur.map_or(0, |c| c.saturating_sub(1)),
+                egui::Key::PageDown => cur.map_or(0, |c| (c + page).min(last)),
+                egui::Key::PageUp => cur.map_or(0, |c| c.saturating_sub(page)),
+                egui::Key::Home => 0,
+                egui::Key::End => last,
+                _ => return true,
+            };
+            cur = Some(next);
+            step = Some((next, modifiers.shift));
+            false
+        });
+    });
+    step
+}
+/// Scroll a virtualized list so `index` is visible on the next frame.
+pub fn reveal(ctx: &egui::Context, id: egui::Id, index: usize) {
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<ListView>(id.with("view"))
+            .reveal = Some(index)
+    });
+}
+/// Virtualized rows with keyboard reveal support.
+pub fn rows(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    salt: impl std::hash::Hash,
+    len: usize,
+    mut add_row: impl FnMut(&mut egui::Ui, usize),
+) {
+    let key = id.with("view");
+    let mut view = ui.data(|d| d.get_temp::<ListView>(key)).unwrap_or_default();
+    let mut area = egui::ScrollArea::vertical()
+        .id_salt(salt)
+        .auto_shrink([false, false]);
+    if let Some(target) = view.reveal.take().and_then(|i| view.target(i)) {
+        area = area.vertical_scroll_offset(target.max(0.0));
+    }
+    let out = ui
+        .scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            area.show_rows(ui, ROW_H, len, |ui, range| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for i in range {
+                    add_row(ui, i);
+                }
+            })
+        })
+        .inner;
+    view.offset = out.state.offset.y;
+    view.height = out.inner_rect.height();
+    ui.data_mut(|d| d.insert_temp(key, view));
 }
 pub(crate) fn clipped_text(
     painter: &egui::Painter,
@@ -157,6 +670,7 @@ fn columns(width: f32) -> Columns {
         name_right,
     }
 }
+#[allow(clippy::too_many_arguments)]
 pub fn table(
     ui: &mut egui::Ui,
     rows: &[Row],
@@ -168,32 +682,35 @@ pub fn table(
     location: &str,
 ) -> Option<Action> {
     let mut action = None;
-    let h = 39.0;
+    let list_id = egui::Id::new(EXPLORER_LIST);
     let width = ui.available_width().max(200.0);
-    let columns = columns(width - 10.0);
-    let (header, _) = ui.allocate_exact_size(Vec2::new(width, 31.0), Sense::hover());
-    let paint = ui.painter();
-    paint.rect_filled(header, 0.0, p.surface);
-    paint.line_segment(
+    let cols = columns(width - 10.0);
+    let (header, _) = ui.allocate_exact_size(Vec2::new(width, HEADER_H), Sense::hover());
+    ui.painter().line_segment(
         [header.left_bottom(), header.right_bottom()],
         Stroke::new(1.0_f32, p.line),
     );
     let base = header.left();
-    // Header labels are real sort controls, with explicit current ordering in the toolbar.
     let name_rect = Rect::from_min_max(
-        Pos2::new(base + 12.0, header.top()),
-        Pos2::new(base + columns.name_right, header.bottom()),
+        Pos2::new(base, header.top()),
+        Pos2::new(base + cols.name_right, header.bottom()),
     );
-    let name = ui.interact(name_rect, ui.id().with("sort_name"), Sense::click());
-    name.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Sort by name"));
-    clipped_text(
-        paint,
+    let name_sorted = match sort {
+        Sort::Name => Some(true),
+        Sort::NameReverse => Some(false),
+        _ => None,
+    };
+    if header_cell(
+        ui,
         name_rect,
+        ui.id().with("sort_name"),
         "Name",
-        12.5,
-        if name.hovered() { p.text } else { p.muted },
-    );
-    if name.clicked() {
+        Some(40.0),
+        name_sorted,
+        p,
+    )
+    .clicked()
+    {
         *sort = if *sort == Sort::Name {
             Sort::NameReverse
         } else {
@@ -201,34 +718,40 @@ pub fn table(
         };
     }
     let size_rect = Rect::from_min_max(
-        Pos2::new(base + columns.name_right, header.top()),
-        Pos2::new(base + columns.size_right, header.bottom()),
+        Pos2::new(base + cols.name_right, header.top()),
+        Pos2::new(base + cols.size_right + 8.0, header.bottom()),
     );
-    let size = ui.interact(size_rect, ui.id().with("sort_size"), Sense::click());
-    size.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Sort by size"));
-    paint.text(
-        Pos2::new(base + columns.size_right, header.center().y),
-        Align2::RIGHT_CENTER,
+    let size_sorted = match sort {
+        Sort::Smallest => Some(true),
+        Sort::Largest => Some(false),
+        _ => None,
+    };
+    if header_cell(
+        ui,
+        size_rect,
+        ui.id().with("sort_size"),
         "Size",
-        FontId::proportional(12.5),
-        if size.hovered() { p.text } else { p.muted },
-    );
-    if size.clicked() {
+        None,
+        size_sorted,
+        p,
+    )
+    .clicked()
+    {
         *sort = if *sort == Sort::Largest {
             Sort::Smallest
         } else {
             Sort::Largest
         };
     }
-    paint.text(
-        Pos2::new(base + columns.share_right, header.center().y),
+    ui.painter().text(
+        Pos2::new(base + cols.share_right, header.center().y),
         Align2::RIGHT_CENTER,
         "Share",
         FontId::proportional(12.5),
         p.muted,
     );
     if rows.is_empty() {
-        ui.add_space(32.0);
+        ui.add_space(24.0);
         title(
             ui,
             if filtered {
@@ -249,111 +772,101 @@ pub fn table(
         );
         return None;
     }
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        egui::ScrollArea::vertical()
-            .id_salt(("explorer_rows", location))
-            .auto_shrink([false, false])
-            .show_rows(ui, h, rows.len(), |ui, range| {
-                for i in range {
-                    let row = &rows[i];
-                    let (r, resp) =
-                        ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::click());
-                    #[cfg(test)]
-                    if i == 0 {
-                        ui.ctx()
-                            .data_mut(|d| d.insert_temp(egui::Id::new("qa_first_row"), r));
-                    }
-                    let active = selected == Some(row.indices.as_slice());
-                    resp.widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::WidgetType::SelectableLabel,
-                            true,
-                            format!(
-                                "{}, {}, {:.1} percent",
-                                row.name,
-                                model::bytes(row.bytes),
-                                model::fraction(row.bytes, total) * 100.0
-                            ),
-                        )
-                    });
-                    let resp = resp.on_hover_text(format!("{}\n{} bytes", row.path, row.bytes));
-                    let paint = ui.painter();
-                    if active || resp.has_focus() {
-                        paint.rect_filled(r.shrink2(Vec2::new(1.0, 1.0)), 3.0, p.selected);
-                        if resp.has_focus() {
-                            paint.rect_stroke(
-                                r.shrink(1.0),
-                                3.0,
-                                Stroke::new(1.0_f32, p.accent),
-                                StrokeKind::Inside,
-                            );
-                        }
-                    } else if resp.hovered() {
-                        paint.rect_filled(r.shrink2(Vec2::new(1.0, 1.0)), 3.0, p.hover);
-                    }
-                    paint.line_segment(
-                        [r.left_bottom(), r.right_bottom()],
-                        Stroke::new(0.6_f32, p.line),
-                    );
-                    let c = columns_for(r.width());
-                    let x = r.left();
-                    let y = r.center().y;
-                    icon(
-                        paint,
-                        x + 13.0,
-                        y,
-                        row.has_children,
-                        if active { p.accent } else { p.muted },
-                    );
-                    let nrect = Rect::from_min_max(
-                        Pos2::new(x + 40.0, r.top()),
-                        Pos2::new(x + c.name_right - 8.0, r.bottom()),
-                    );
-                    clipped_text(paint, nrect, &row.name, 15.0, p.text);
-                    paint.text(
-                        Pos2::new(x + c.size_right, y),
-                        Align2::RIGHT_CENTER,
+    let list_focused = list_focus(ui, list_id, "Folder contents");
+    let cursor = selected
+        .and_then(|s| rows.iter().position(|r| r.indices == s))
+        .unwrap_or(0);
+    self::rows(
+        ui,
+        list_id,
+        ("explorer_rows", location),
+        rows.len(),
+        |ui, i| {
+            let row = &rows[i];
+            let (r, resp) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::CLICK);
+            #[cfg(test)]
+            if i == 0 {
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(egui::Id::new("qa_first_row"), r));
+            }
+            let active = selected == Some(row.indices.as_slice());
+            resp.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::WidgetType::SelectableLabel,
+                    true,
+                    active,
+                    format!(
+                        "{}, {}, {:.1} percent",
+                        row.name,
                         model::bytes(row.bytes),
-                        FontId::monospace(13.0),
-                        p.text,
-                    );
-                    let frac = model::fraction(row.bytes, total);
-                    if c.bar_width > 0.0 {
-                        let bar = Rect::from_min_size(
-                            Pos2::new(x + c.bar_left, y - 3.0),
-                            Vec2::new(c.bar_width, 6.0),
-                        );
-                        paint.rect_filled(bar, 2.0, p.track);
-                        if frac > 0.0 {
-                            paint.rect_filled(
-                                Rect::from_min_size(bar.min, Vec2::new(bar.width() * frac, 6.0)),
-                                2.0,
-                                p.bar,
-                            );
-                        }
-                    }
-                    paint.text(
-                        Pos2::new(x + c.share_right, y),
-                        Align2::RIGHT_CENTER,
-                        format!("{:.1}%", frac * 100.0),
-                        FontId::monospace(12.0),
-                        p.muted,
-                    );
-                    let enter = resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if resp.double_clicked() || enter {
-                        action = Some(Action::Activate(row.indices.clone()));
-                    } else if resp.clicked() {
-                        resp.request_focus();
-                        action = Some(Action::Select(row.indices.clone()));
-                    }
-                }
+                        model::fraction(row.bytes, total) * 100.0
+                    ),
+                )
             });
-    });
+            let resp = resp.on_hover_text(format!("{}\n{} bytes", row.path, row.bytes));
+            let paint = ui.painter();
+            paint_row(
+                paint,
+                r,
+                active,
+                resp.hovered(),
+                list_focused && i == cursor,
+                p,
+            );
+            let c = columns(r.width());
+            let x = r.left();
+            let y = r.center().y;
+            icon(
+                paint,
+                x + 14.0,
+                y,
+                row.has_children,
+                if active { p.accent } else { p.muted },
+            );
+            let nrect = Rect::from_min_max(
+                Pos2::new(x + 40.0, r.top()),
+                Pos2::new(x + c.name_right - 8.0, r.bottom()),
+            );
+            clipped_text(paint, nrect, &row.name, 14.0, p.text);
+            paint.text(
+                Pos2::new(x + c.size_right, y),
+                Align2::RIGHT_CENTER,
+                model::bytes(row.bytes),
+                FontId::monospace(13.0),
+                p.text,
+            );
+            let frac = model::fraction(row.bytes, total);
+            if c.bar_width > 0.0 {
+                let bar = Rect::from_min_size(
+                    Pos2::new(x + c.bar_left, y - 3.0),
+                    Vec2::new(c.bar_width, 6.0),
+                );
+                paint.rect_filled(bar, 2.0, p.track);
+                if frac > 0.0 {
+                    paint.rect_filled(
+                        Rect::from_min_size(bar.min, Vec2::new(bar.width() * frac, 6.0)),
+                        2.0,
+                        p.bar,
+                    );
+                }
+            }
+            paint.text(
+                Pos2::new(x + c.share_right, y),
+                Align2::RIGHT_CENTER,
+                format!("{:.1}%", frac * 100.0),
+                FontId::monospace(12.0),
+                p.muted,
+            );
+            if resp.double_clicked() {
+                action = Some(Action::Activate(row.indices.clone()));
+            } else if resp.clicked() {
+                ui.memory_mut(|m| m.request_focus(list_id));
+                action = Some(Action::Select(row.indices.clone()));
+            }
+        },
+    );
     action
-}
-fn columns_for(width: f32) -> Columns {
-    columns(width)
 }
 pub fn map(
     ui: &mut egui::Ui,
@@ -363,8 +876,13 @@ pub fn map(
     p: Palette,
     max_height: f32,
 ) -> Option<Action> {
-    title(ui, "Storage map", p);
-    label(ui, "Area represents bytes of the current folder.", p);
+    section(ui, "Storage map", p);
+    caption(
+        ui,
+        "Area is proportional to bytes in the current folder.",
+        p,
+    );
+    ui.add_space(2.0);
     let w = ui.available_width().max(140.0);
     let (r, _) = ui.allocate_exact_size(
         Vec2::new(w, (w * 0.76).min(max_height).max(115.0)),
@@ -447,8 +965,16 @@ pub fn map(
                 tile,
                 2.0,
                 Stroke::new(
-                    if selected { 2.0_f32 } else { 1.0_f32 },
-                    if selected { p.accent } else { ink },
+                    if selected || resp.has_focus() {
+                        2.0_f32
+                    } else {
+                        1.0_f32
+                    },
+                    if selected || resp.has_focus() {
+                        p.accent
+                    } else {
+                        ink
+                    },
                 ),
                 StrokeKind::Inside,
             );
@@ -477,9 +1003,9 @@ pub fn map(
             }
         }
     }
-    label(
+    caption(
         ui,
-        "Double-click a folder to open it; hidden detail is scanned on demand.",
+        "Double-click a folder to open it. Undisplayed detail is scanned when opened.",
         p,
     );
     action
@@ -492,6 +1018,7 @@ pub fn details(
     busy: bool,
     p: Palette,
 ) -> Option<Action> {
+    ui.add_space(4.0);
     ui.separator();
     let Some((node, indices)) = selected.and_then(|i| root.at(i).map(|n| (n, i))) else {
         label(
@@ -501,15 +1028,17 @@ pub fn details(
         );
         return None;
     };
-    ui.label(
-        RichText::new(node.label())
-            .strong()
-            .size(17.0)
-            .color(p.text),
+    ui.add(
+        egui::Label::new(
+            RichText::new(node.label())
+                .font(crate::theme::heading(15.0))
+                .color(p.text),
+        )
+        .truncate(),
     );
     ui.label(
         RichText::new(model::bytes(node.size))
-            .font(crate::theme::heading(24.0))
+            .font(crate::theme::heading(22.0))
             .color(p.text),
     );
     label(
@@ -530,6 +1059,7 @@ pub fn details(
         )
         .wrap(),
     );
+    ui.add_space(2.0);
     let mut action = None;
     ui.horizontal_wrapped(|ui| {
         if ui.button("Copy path").clicked() {
@@ -561,5 +1091,16 @@ mod tests {
             assert!(c.bar_left + c.bar_width < c.share_right);
             assert!(c.share_right < w);
         }
+    }
+    #[test]
+    fn list_view_reveals_rows_outside_the_viewport() {
+        let v = ListView {
+            offset: 320.0,
+            height: 320.0,
+            reveal: None,
+        };
+        assert_eq!(v.target(5), Some(5.0 * ROW_H));
+        assert_eq!(v.target(12), None);
+        assert_eq!(v.target(25), Some(26.0 * ROW_H - 320.0));
     }
 }

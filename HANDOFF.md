@@ -1,8 +1,8 @@
 # Dust Desktop — Engineering Handoff
 
 **Updated:** 2026-12-30 (WIB)  
-**Current version:** 0.4.0 beta  
-**Source baseline:** [2f0e3235b9a1061e91bb625df9d8367b7351076a](https://github.com/mygitportal/dust/commit/2f0e3235b9a1061e91bb625df9d8367b7351076a), branch `master`  
+**Current version:** 0.4.0 beta (version number not bumped for the layout overhaul)  
+**Source baseline:** [2f0e3235b9a1061e91bb625df9d8367b7351076a](https://github.com/mygitportal/dust/commit/2f0e3235b9a1061e91bb625df9d8367b7351076a), branch `master`. Later work is on branch `mygitportal/koi`: `9783195` (Windows P0 fixes) and the layout overhaul commit after it. Neither is pushed or merged.  
 **Upstream CLI baseline:** bootandy/dust at `4ffd80333c4e812e5b2b111faf7ab0f736d86a0b` (du-dust 1.2.8, Apache-2.0).
 
 ## Purpose and current state
@@ -15,8 +15,9 @@ Build a lightweight native Windows-first file manager and storage analyzer in Ru
 | 0.2 | Explorer-style redesign, proportional treemap, adaptive light/dark layout |
 | 0.3 | Double-click folders, scan-on-demand for undisplayed leaves, cached Back/Forward |
 | 0.4 | Separate live File Manager mode, drive navigation, selection, native Windows operations, properties |
+| 0.4 (layout overhaul, unreleased) | One 44 px navbar with mode tabs, the same location bar in both modes, grouped command bar with a "More" overflow, breadcrumb headings, shared 32 px table rhythm with sort carets, keyboard row navigation, accessible names and values for UI Automation, Windows font fallback for non-Latin names |
 
-The app already supports live folder browsing, Back/Forward/Up, refresh, path entry, multi-selection, sorting/filtering, hidden files, context menus, copy/cut/paste, rename, new folder, recycle, properties, Open in Explorer, and scanning a selected folder. Analysis is read-only. File operations are explicit user actions; no background mutation.
+The app already supports live folder browsing, Back/Forward/Up, refresh, path entry, breadcrumbs, multi-selection with mouse and keyboard, sorting/filtering, hidden files, context menus, copy/cut/paste, rename, new folder, recycle, properties, Open in Explorer, and scanning a selected folder. Analysis is read-only. File operations are explicit user actions; no background mutation.
 
 ## Source map
 
@@ -24,13 +25,14 @@ The app already supports live folder browsing, Back/Forward/Up, refresh, path en
 | --- | --- |
 | `src/`, root `Cargo.toml` / `Cargo.lock` | Original Dust CLI; keep unchanged unless explicitly developing the engine |
 | `desktop/src/main.rs` | Native eframe entry point |
-| `desktop/src/app.rs` | Mode switch, state, scan worker, keyboard navigation, integration tests |
+| `desktop/src/app.rs` | Navbar, Analyze storage layout, state, scan worker, keyboard navigation, integration tests |
 | `desktop/src/scanner.rs` | Trusted sibling Dust executable, isolated config, bounded streams, cancellation |
 | `desktop/src/model.rs` | JSON tree, exact byte parsing, display and search helpers |
 | `desktop/src/navigation.rs` | Bounded immutable scan snapshots and history |
-| `desktop/src/files.rs` | Live filesystem listing, history, selection, internal file clipboard, modal UX, virtualized rows |
+| `desktop/src/files.rs` | Live filesystem listing, history, selection, internal file clipboard, command bar, breadcrumbs, modal UX, virtualized rows |
 | `desktop/src/file_ops.rs` | Path/name validation, native Windows IFileOperation, safe rename, recycle and open |
-| `desktop/src/view.rs`, `treemap.rs`, `theme.rs` | Explorer UI, geometry, palette, typography |
+| `desktop/src/view.rs` | Shared widgets: code-drawn nav buttons, mode tabs, sort headers, table rows, list keyboard focus, analyzer table/map/inspector |
+| `desktop/src/treemap.rs`, `theme.rs` | Map geometry; palette, typography, Windows font fallback |
 | `desktop/Build-Desktop.ps1` | Local Windows portable build |
 | `desktop/tools/render-preview.py` | QA-only rendering of actual headless egui draw data |
 
@@ -61,6 +63,16 @@ Remove-Item Env:DUST_NATIVE_SMOKE
 Linux: use the same cargo commands, with `DUST_TEST_ENGINE="$PWD/target/debug/dust"` for the tests. Native Windows transfer, rename, recycle and file launching are disabled on Linux/macOS in this version. See [desktop README](desktop/README.md) for the full build/setup guide.
 
 ## Verified baseline and open testing gaps
+
+### Windows GUI and layout overhaul, 2026-12-30
+
+Same machine and toolchain as the P0 run below. 30/30 desktop tests and the opt-in native tests passed; `cargo fmt --check` and the release build passed. The release app was driven through UI Automation (Orca computer use) on disposable folders under `%TEMP%\dust-p0` and `D:\dust-p0`, in the default 1336 x 889 window and at 800 x 650:
+
+- Analyze storage: path field plus Scan folder, row selection, Open folder, Back, Forward, Up, deep breadcrumb, Storage map hide/show, search and Clear, Name/Size header sort, Scan options (measure radios, depth and entry spinners), Light/Dark/System theme, Open in File manager, Cancel scan (previous result kept), Enter on a file (refused, nothing launched), arrow keys, Home, End.
+- File manager: address plus Go, Copy then Paste, second Paste refused with "Nothing will be overwritten", New folder and Rename dialogs, Cut then Paste from C: to D:, Recycle with confirmation then restore from the Recycle Bin, Properties, filter, Hidden, breadcrumb, Home and drive places, Open in Explorer, junction row (Cut/Copy/Rename/Recycle disabled), access-denied folder (error names the folder), "More" menu at 800 px, Delete, Alt+Enter, Ctrl+Shift+N and Escape on dialogs, Enter on a folder and on a file (asks before opening), Alt+Up/Left/Right.
+- Close during a 64 GiB copy was refused while Windows managed the operation.
+- Fixed while testing: non-Latin names drew as empty boxes (now loads a Windows font on first need), egui text fields ignored UI Automation SetValue, the theme menu and spinners had no accessible name, commands behind an open dialog looked enabled, the access-denied message did not name the folder, and "1 items" wording.
+- Not verified: F2 through automation (the tool sends no function keys; the handler matches Delete, which passed), opening a file after confirmation, removable or network volumes, Authenticode signing. Windows sometimes refuses to bring the window forward for keyboard input; UI Automation actions do not need it.
 
 ### Windows runtime, 2026-12-30 (P0 smoke)
 
@@ -100,9 +112,9 @@ Reference checksums for the previously built portable package (not a promise of 
 
 ## Next iteration — priority order
 
-1. **Windows smoke test (P0):** native operations were verified on 2026-12-30 (see above). Remaining: drive the same file actions through the GUI with the real pointer and keyboard on a disposable tree, and confirm close is refused while an operation runs. Never test using important data.
-2. **Stability (P1):** test rapid navigation, very large folders, removable drive disconnect, network-path failure, operation cancellation and close-during-operation. Verify refresh and scan invalidation. Inspect memory/latency, not synthetic FPS claims.
-3. **File-manager UX (P1 candidates):** real Windows clipboard interoperability, tabbed navigation, bookmarks, breadcrumbs, keyboard row navigation, drag-and-drop with explicit conflict handling, more detailed properties/modified timestamps. Keep action controls discoverable and keyboard-accessible. These are proposed, not implemented.
+1. **Windows smoke test (P0):** native operations and the GUI click-through were verified on 2026-12-30 (see above). Remaining: open a file after confirmation, F2 by hand, removable and network volumes. Never test using important data.
+2. **Stability (P1):** test rapid navigation, very large folders (tens of thousands of entries), removable drive disconnect, network-path failure. Verify refresh and scan invalidation. Inspect memory/latency, not synthetic FPS claims.
+3. **File-manager UX (P1 candidates):** real Windows clipboard interoperability, tabbed navigation, bookmarks or known folders (Desktop, Documents, Downloads), drag-and-drop with explicit conflict handling, more detailed properties/modified timestamps. Keep action controls discoverable and keyboard-accessible. These are proposed, not implemented.
 4. **Delivery (P2 candidates):** add opt-in Windows CI build/test and downloadable artifacts; retain upstream license, notices and source attribution. Do not publish/sign releases without owner approval.
 
 ## Handoff acceptance checklist

@@ -4,7 +4,10 @@ pub struct Palette {
     pub canvas: Color32,
     pub surface: Color32,
     pub field: Color32,
+    /// Structural rules and row dividers. Decorative only, so below 3:1 on purpose.
     pub line: Color32,
+    /// Control boundaries (fields, checkboxes, outlined buttons): at least 3:1 against every surface.
+    pub border: Color32,
     pub text: Color32,
     pub muted: Color32,
     pub accent: Color32,
@@ -29,6 +32,7 @@ impl Palette {
                 surface: rgb(31, 35, 38),
                 field: rgb(21, 24, 26),
                 line: rgb(54, 59, 62),
+                border: rgb(112, 119, 120),
                 text: rgb(232, 234, 231),
                 muted: rgb(162, 170, 169),
                 accent: rgb(232, 183, 105),
@@ -53,6 +57,7 @@ impl Palette {
                 surface: rgb(255, 255, 252),
                 field: rgb(255, 255, 253),
                 line: rgb(218, 222, 218),
+                border: rgb(128, 136, 134),
                 text: rgb(32, 40, 38),
                 muted: rgb(85, 98, 96),
                 accent: rgb(151, 99, 31),
@@ -89,13 +94,14 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
     v.faint_bg_color = p.hover;
     v.warn_fg_color = p.warn;
     v.error_fg_color = p.error;
-    v.window_stroke = Stroke::new(1.0_f32, p.line);
+    v.window_stroke = Stroke::new(1.0_f32, p.border);
     v.window_corner_radius = CornerRadius::same(6);
     v.menu_corner_radius = CornerRadius::same(5);
     v.window_shadow = egui::epaint::Shadow::NONE;
     v.popup_shadow = egui::epaint::Shadow::NONE;
     v.selection.bg_fill = p.selected;
-    v.selection.stroke = Stroke::new(1.0_f32, p.accent);
+    // Focused fields use this stroke; 2 px keeps the keyboard position visible.
+    v.selection.stroke = Stroke::new(2.0_f32, p.accent);
     for w in [
         &mut v.widgets.noninteractive,
         &mut v.widgets.inactive,
@@ -105,16 +111,20 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
     ] {
         w.bg_fill = p.surface;
         w.weak_bg_fill = p.surface;
-        w.bg_stroke = Stroke::new(1.0_f32, p.line);
+        w.bg_stroke = Stroke::new(1.0_f32, p.border);
         w.corner_radius = CornerRadius::same(5);
         w.fg_stroke = Stroke::new(1.0_f32, p.text);
         w.expansion = 0.0;
     }
+    // Separators read the noninteractive stroke, so rules stay quiet.
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.line);
     v.widgets.hovered.bg_fill = p.hover;
     v.widgets.hovered.weak_bg_fill = p.hover;
     v.widgets.active.bg_fill = p.selected;
     v.widgets.active.weak_bg_fill = p.selected;
-    v.widgets.active.bg_stroke = Stroke::new(1.0_f32, p.accent);
+    v.widgets.active.bg_stroke = Stroke::new(2.0_f32, p.accent);
+    v.widgets.open.bg_fill = p.hover;
+    v.widgets.open.weak_bg_fill = p.hover;
     v.widgets.inactive.bg_fill = p.field;
     v.widgets.inactive.weak_bg_fill = p.surface;
     let t = if dark {
@@ -124,13 +134,13 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
     };
     ctx.set_visuals_of(t, v);
     ctx.style_mut_of(t, |s| {
-        s.spacing.item_spacing = Vec2::new(8.0, 8.0);
-        s.spacing.button_padding = Vec2::new(10.0, 7.0);
-        s.spacing.interact_size = Vec2::new(42.0, 32.0);
-        s.spacing.combo_width = 132.0;
+        s.spacing.item_spacing = Vec2::new(8.0, 6.0);
+        s.spacing.button_padding = Vec2::new(10.0, 5.0);
+        s.spacing.interact_size = Vec2::new(32.0, 30.0);
+        s.spacing.combo_width = 120.0;
         s.animation_time = 0.0;
         s.text_styles
-            .insert(TextStyle::Body, FontId::new(15.0, FontFamily::Proportional));
+            .insert(TextStyle::Body, FontId::new(14.0, FontFamily::Proportional));
         s.text_styles.insert(
             TextStyle::Button,
             FontId::new(14.0, FontFamily::Proportional),
@@ -141,7 +151,7 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
         );
         s.text_styles.insert(
             TextStyle::Heading,
-            FontId::new(22.0, FontFamily::Proportional),
+            FontId::new(20.0, FontFamily::Proportional),
         );
         s.text_styles.insert(
             TextStyle::Monospace,
@@ -197,4 +207,70 @@ pub fn install_fonts(ctx: &egui::Context) {
 }
 pub fn heading(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("dust-heading".into()))
+}
+
+/// Windows faces for scripts Segoe UI lacks.
+fn fallback(c: char) -> Option<&'static str> {
+    Some(match c as u32 {
+        0x0900..=0x0DFF => "Nirmala.ttc",
+        0x0E00..=0x0EFF => "LeelawUI.ttf",
+        0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF => "malgun.ttf",
+        0x2190..=0x2BFF => "seguisym.ttf",
+        0x3000..=0x30FF
+        | 0x3400..=0x4DBF
+        | 0x4E00..=0x9FFF
+        | 0xF900..=0xFAFF
+        | 0xFF00..=0xFFEF
+        | 0x20000..=0x2FFFF => "msyh.ttc",
+        0x1F000..=0x1FAFF => "seguiemj.ttf",
+        _ => return None,
+    })
+}
+/// Load host fallback fonts for characters in `names` that no installed face can draw.
+/// Read on first need only: each file is 2 to 19 MB.
+pub fn cover<'a>(ctx: &egui::Context, names: impl IntoIterator<Item = &'a str>) {
+    if !cfg!(windows) {
+        return;
+    }
+    let probe = FontId::proportional(14.0);
+    let mut need = std::collections::BTreeSet::new();
+    ctx.fonts(|f| {
+        for name in names {
+            for c in name.chars().filter(|c| !c.is_ascii()) {
+                if let Some(file) = fallback(c).filter(|_| !f.has_glyph(&probe, c)) {
+                    need.insert(file);
+                }
+            }
+        }
+    });
+    let key = egui::Id::new("dust_fallback_fonts");
+    let mut loaded: std::collections::BTreeSet<&'static str> =
+        ctx.data(|d| d.get_temp(key)).unwrap_or_default();
+    let fonts = std::env::var_os("WINDIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"))
+        .join("Fonts");
+    for file in need {
+        if !loaded.insert(file) {
+            continue;
+        }
+        if let Ok(data) = std::fs::read(fonts.join(file)) {
+            let families = [
+                FontFamily::Proportional,
+                FontFamily::Monospace,
+                FontFamily::Name("dust-heading".into()),
+            ]
+            .map(|family| egui::epaint::text::InsertFontFamily {
+                family,
+                priority: egui::epaint::text::FontPriority::Lowest,
+            });
+            ctx.add_font(egui::epaint::text::FontInsert::new(
+                file,
+                egui::FontData::from_owned(data),
+                families.to_vec(),
+            ));
+            ctx.request_repaint();
+        }
+    }
+    ctx.data_mut(|d| d.insert_temp(key, loaded));
 }

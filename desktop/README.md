@@ -12,19 +12,20 @@ Keep `dust-desktop.exe` and `dust.exe` in the same folder on Windows (without
 is requested, and no scan happens until you press the button.
 
 - Allocated disk usage vs apparent file length, with exact-byte JSON from Dust.
-- Explorer layout with left-aligned paths, fixed size/share columns, sortable
-  rows, a proportional interactive storage map, and an entry inspector.
+- Explorer layout with left-aligned paths, fixed size/share columns, a
+  proportional interactive storage map, and an entry inspector. Click the Name
+  or Size column heading to sort; a caret marks the active order.
 - Search **displayed** descendants. Double-click a folder or press Enter on a
   selected row/treemap block to open it. Already displayed children open instantly;
   a folder at the display boundary is scanned only when opened. The analysis mode never launches files.
-- Back/Forward (Alt+Left / Alt+Right), Up and breadcrumbs; Back/Forward restore
+- Back/Forward (Alt+Left / Alt+Right), Up (Alt+Up) and breadcrumbs; Back/Forward restore
   the previous cached scan, path, selection and search, without re-scanning.
   Rescanning the same path does not add a duplicate Back step. History is bounded
   (48 locations and up to four older scan snapshots), local and session-only.
+- Arrow keys, Home/End and Page Up/Down move the selection in the table.
 - System theme / dark / light, native system typography, compact collapsible
   scan options and adaptive table/map view. Ctrl+O opens the folder picker;
-  Ctrl+F focuses search. Click or tab into an entry and press Enter to open
-  displayed folders. The map is independent of search and shows current-folder sizes.
+  Ctrl+F focuses search. The map is independent of search and shows current-folder sizes.
 - Background scanning with elapsed time, cancellation, and visible errors.
 - Depth and entry limit are adjustable; same-filesystem is enabled by default.
   Select a row to copy its path or scan it as a directory. Analysis mode never changes files.
@@ -34,15 +35,21 @@ is requested, and no scan happens until you press the button.
 ## File manager (Windows)
 
 Select **File manager** in the top bar. This is a live nonrecursive listing,
-independent of the scanned Dust tree and its depth/entry limit.
+independent of the scanned Dust tree and its depth/entry limit. Both modes share
+the same top bar and location bar (Back, Forward, Up, address), so navigation
+stays in one place.
 
 - Drive list, Home, Back / Forward / Up, editable address (Ctrl+L), Refresh (F5).
-  History reloads live directory data. Double-click folders to navigate.
+  The breadcrumb above the list opens any parent folder. History reloads live
+  directory data. Double-click folders or press Enter to navigate.
 - Filter (Ctrl+F), hidden/system items toggle, sortable name/type/apparent-size/
   modified columns, Ctrl+click and Shift+click selection, Ctrl+A select visible.
+  Arrow keys, Home/End and Page Up/Down move the selection; Shift extends it.
   Folder sizes are deliberately not fabricated; select **Analyze storage** to use Dust.
-- Right-click context menu, new folder (Ctrl+Shift+N), rename (F2),
-  properties (Alt+Enter), copy text paths, open in Windows Explorer.
+- Grouped commands: New folder (Ctrl+Shift+N); Cut, Copy, Paste; Rename (F2),
+  Recycle (Delete), Properties (Alt+Enter); Copy path, Open in Explorer. On
+  narrow windows the last groups move into **More**. Right-click a row for the
+  same actions.
 - Ctrl+C / Ctrl+X / Ctrl+V use a **Dust-session file clipboard** (not Windows
   Explorer's file clipboard). The text path action uses the system clipboard.
   Cut only moves on Paste. Paste preflights conflicts and refuses existing
@@ -64,6 +71,16 @@ independent of the scanned Dust tree and its depth/entry limit.
   any displayed storage result stale until rescanned.
 - On Linux/macOS live browsing and new folders work, but native file transfer,
   rename, recycle and file launching are disabled in this release.
+
+### Accessibility and text
+
+- Every control, table row and side-list place has an accessible name and
+  selected/disabled state for UI Automation and screen readers. Text fields
+  accept a whole value set by assistive technology.
+- A table is one Tab stop; keyboard focus is a 2 px accent outline in both themes.
+- Names that use scripts Segoe UI does not cover (Chinese, Japanese, Korean,
+  Indic, Thai, emoji, symbols) load a matching installed Windows font when such
+  a name first appears. The font files are read locally and never copied.
 
 The Windows shell APIs are documented in [Microsoft's IFileOperation reference](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ifileoperation-setoperationflags).
 All operations are initiated by the user and run without requested elevation.
@@ -108,9 +125,9 @@ cargo test --locked --manifest-path desktop\Cargo.toml
 
 On Linux use `DUST_TEST_ENGINE="$PWD/target/debug/dust" cargo test --locked
 --manifest-path desktop/Cargo.toml`. Tests exercise exact JSON parsing, view
-navigation/search/sorting, proportional treemap layout, actual row-click, double-click, keyboard Enter and Alt+Left/Right in a headless egui context, bounded navigation history, responsive states, bounded output,
+navigation/search/sorting, proportional treemap layout, actual row-click, double-click, keyboard Enter, arrow keys and Alt+Left/Right in a headless egui context, bounded navigation history, responsive states, bounded output,
 and a real Dust scan of a temporary directory with a space and `&` in its name.
-File-manager tests cover live directory changes, cached filtering and multi-select, actual pointer double-click navigation, name validation, collision/no-self-transfer and symbolic-link guards.
+File-manager tests cover live directory changes, cached filtering and multi-select, actual pointer double-click navigation, keyboard row movement with Shift ranges, breadcrumbs, name validation, collision/no-self-transfer and symbolic-link guards.
 
 Windows-only native tests are opt-in and use disposable temporary folders:
 

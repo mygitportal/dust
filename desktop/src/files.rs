@@ -2,7 +2,7 @@
 use crate::{
     file_ops as ops, model,
     theme::{self, Palette},
-    view,
+    view::{self, Glyph},
 };
 use eframe::egui::{self, Align, Frame, Layout, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use std::{
@@ -51,7 +51,7 @@ fn list(path: PathBuf) -> Result<Listing, String> {
     ops::directory(&path)?;
     let mut rows = vec![];
     let mut skipped = 0;
-    for result in fs::read_dir(&path).map_err(|e| e.to_string())? {
+    for result in fs::read_dir(&path).map_err(|e| format!("Cannot open {}: {e}", path.display()))? {
         let Ok(item) = result else {
             skipped += 1;
             continue;
@@ -126,6 +126,7 @@ enum Dialog {
     Properties(Entry),
     Open(PathBuf),
 }
+#[derive(Clone)]
 enum Action {
     Open(PathBuf),
     Go(PathBuf, Travel),
@@ -139,6 +140,7 @@ enum Action {
     Analyze,
     External,
 }
+const FILE_LIST: &str = "file_list";
 type FilterKey = (String, bool, Sort, bool);
 pub struct Files {
     visible_cache: Option<(FilterKey, Arc<Vec<Entry>>)>,
@@ -150,6 +152,8 @@ pub struct Files {
     forward: Vec<PathBuf>,
     selection: BTreeSet<PathBuf>,
     anchor: Option<PathBuf>,
+    /// Row that keyboard movement starts from; the focus ring sits here.
+    cursor: Option<PathBuf>,
     clipboard: Option<Clipboard>,
     filter: String,
     hidden: bool,
@@ -167,7 +171,9 @@ pub struct Files {
 }
 
 fn age(t: Option<SystemTime>) -> String {
-    let Some(t) = t else { return "—".into() };
+    let Some(t) = t else {
+        return "Unknown".into();
+    };
     let Ok(d) = SystemTime::now().duration_since(t) else {
         return "Future".into();
     };
@@ -197,6 +203,7 @@ impl Default for Files {
             forward: vec![],
             selection: BTreeSet::new(),
             anchor: None,
+            cursor: None,
             clipboard: None,
             filter: String::new(),
             hidden: false,
@@ -306,6 +313,7 @@ impl Files {
         self.visible_cache = None;
         self.selection.clear();
         self.anchor = None;
+        self.cursor = None;
         if !matches!(travel, Travel::Refresh) {
             self.filter.clear();
         }
@@ -347,7 +355,18 @@ impl Files {
             self.worker = None;
             self.mutating = false;
             match r {
-                ResultMsg::Listed(t, Ok(l)) => self.apply_listing(t, l),
+                ResultMsg::Listed(t, Ok(l)) => {
+                    self.apply_listing(t, l);
+                    if let Some(l) = &self.current {
+                        theme::cover(
+                            ctx,
+                            l.rows
+                                .iter()
+                                .map(|e| e.name.as_str())
+                                .chain([self.address.as_str()]),
+                        );
+                    }
+                }
                 ResultMsg::Listed(_, Err(e)) => {
                     self.error = e;
                     if let Some(l) = &self.current {
@@ -425,6 +444,7 @@ impl Files {
             .collect()
     }
     fn select(&mut self, path: &Path, visible: &[Entry], mods: egui::Modifiers) {
+        self.cursor = Some(path.to_path_buf());
         if mods.shift {
             let first = self
                 .anchor
@@ -449,6 +469,29 @@ impl Files {
             self.selection.insert(path.to_path_buf());
         }
         self.anchor = Some(path.to_path_buf());
+    }
+    /// Keyboard movement: plain keys select one row, Shift extends from the anchor.
+    fn step_to(&mut self, i: usize, extend: bool, visible: &[Entry]) {
+        let path = visible[i].path.clone();
+        if extend {
+            let from = self
+                .anchor
+                .as_ref()
+                .and_then(|a| visible.iter().position(|e| &e.path == a))
+                .unwrap_or(i);
+            self.selection = visible[from.min(i)..=from.max(i)]
+                .iter()
+                .map(|e| e.path.clone())
+                .collect();
+            if self.anchor.is_none() {
+                self.anchor = Some(path.clone());
+            }
+        } else {
+            self.selection.clear();
+            self.selection.insert(path.clone());
+            self.anchor = Some(path.clone());
+        }
+        self.cursor = Some(path);
     }
     fn can_mutate(&self) -> bool {
         cfg!(windows)
@@ -629,7 +672,7 @@ impl Files {
             match &dialog{
                 Dialog::NewFolder|Dialog::Rename(_)=>{
                     if let Dialog::Rename(path)=&dialog {ui.add(egui::Label::new(path.display().to_string()).wrap());}
-                    ui.label("Name");let edit=ui.add(egui::TextEdit::singleline(&mut self.name_input).desired_width(410.0));
+                    ui.label("Name");view::accept_value(ui,egui::Id::new("file_name_input"),&mut self.name_input);let edit=ui.add(egui::TextEdit::singleline(&mut self.name_input).id(egui::Id::new("file_name_input")).desired_width(410.0));
                     if !edit.has_focus()&&!ctx.memory(|m|m.focused().is_some()){edit.request_focus();}
                     if edit.lost_focus()&&ui.input(|i|i.key_pressed(egui::Key::Enter)){confirm=true;}
                 }
@@ -696,13 +739,17 @@ impl Files {
         let mut action = None;
         let visible = self.visible();
         let selected = self.selected();
-        let can_operate = self.can_mutate();
+        // A modal owns input; commands behind it must not look or act available.
+        let can_operate = self.can_mutate() && self.dialog.is_none();
         let one = selected.len() == 1;
         let current = self.path().map(Path::to_path_buf);
         let ready = !busy && self.current.is_some() && self.dialog.is_none();
+        let list_id = egui::Id::new(FILE_LIST);
         let text_focus = ctx.memory(|m| {
             m.has_focus(egui::Id::new("file_address")) || m.has_focus(egui::Id::new("file_filter"))
         });
+        // Enter opens the selection only when the list is the focus target, never a focused button.
+        let list_keys = ctx.memory(|m| m.has_focus(list_id) || m.focused().is_none());
         if ready && !text_focus {
             let key = |mods, key| ctx.input_mut(|i| i.consume_key(mods, key));
             if key(egui::Modifiers::CTRL, egui::Key::A) {
@@ -729,7 +776,7 @@ impl Files {
             if key(egui::Modifiers::ALT, egui::Key::Enter) {
                 action = Some(Action::Properties);
             }
-            if key(egui::Modifiers::NONE, egui::Key::Enter) && one {
+            if list_keys && one && key(egui::Modifiers::NONE, egui::Key::Enter) {
                 action = Some(Action::Open(selected[0].path.clone()));
             }
             if key(egui::Modifiers::ALT, egui::Key::ArrowLeft) {
@@ -752,205 +799,246 @@ impl Files {
                     action = Some(Action::Go(p.clone(), Travel::Refresh));
                 }
             }
+            let cursor = self
+                .cursor
+                .as_ref()
+                .and_then(|c| visible.iter().position(|e| &e.path == c));
+            if let Some((i, extend)) = view::list_step(ctx, list_id, visible.len(), cursor) {
+                self.step_to(i, extend, &visible);
+                view::reveal(ctx, list_id, i);
+            }
         }
+        // Location bar: same order as Analyze storage, plus Refresh for live listings.
         egui::TopBottomPanel::top("files_toolbar")
-            .frame(
-                Frame::NONE
-                    .fill(p.surface)
-                    .inner_margin(egui::Margin::symmetric(20, 10)),
-            )
+            .frame(Frame::NONE.fill(p.surface).inner_margin(egui::Margin {
+                left: 16,
+                right: 16,
+                top: 7,
+                bottom: 5,
+            }))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    for (label, enabled, tip) in [
-                        ("Back", !self.back.is_empty(), "Alt+Left"),
-                        ("Forward", !self.forward.is_empty(), "Alt+Right"),
-                        (
-                            "Up",
-                            current.as_ref().and_then(|p| p.parent()).is_some(),
-                            "Alt+Up",
-                        ),
-                        ("Refresh", current.is_some(), "F5"),
-                    ] {
-                        if ui
-                            .add_enabled(!busy && enabled, egui::Button::new(label))
-                            .on_hover_text(tip)
-                            .clicked()
-                        {
-                            action = match label {
-                                "Back" => self
-                                    .back
-                                    .last()
-                                    .map(|p| Action::Go(p.clone(), Travel::Back)),
-                                "Forward" => self
-                                    .forward
-                                    .last()
-                                    .map(|p| Action::Go(p.clone(), Travel::Forward)),
-                                "Up" => current
-                                    .as_ref()
-                                    .and_then(|p| p.parent())
-                                    .map(|p| Action::Go(p.to_path_buf(), Travel::New)),
-                                _ => current.clone().map(|p| Action::Go(p, Travel::Refresh)),
-                            };
-                        }
+                    let back = self.back.last().cloned();
+                    let forward = self.forward.last().cloned();
+                    let parent = current
+                        .as_ref()
+                        .and_then(|p| p.parent())
+                        .map(Path::to_path_buf);
+                    let nav = |ui: &mut egui::Ui, g, enabled: bool, name, keys| {
+                        view::nav(ui, g, !busy && enabled, name, keys, p).clicked()
+                    };
+                    if nav(ui, Glyph::Back, back.is_some(), "Back", "Alt+Left") {
+                        action = back.map(|p| Action::Go(p, Travel::Back));
                     }
-                    let w = (ui.available_width() - 57.0).max(120.0);
+                    if nav(
+                        ui,
+                        Glyph::Forward,
+                        forward.is_some(),
+                        "Forward",
+                        "Alt+Right",
+                    ) {
+                        action = forward.map(|p| Action::Go(p, Travel::Forward));
+                    }
+                    if nav(ui, Glyph::Up, parent.is_some(), "Up", "Alt+Up") {
+                        action = parent.map(|p| Action::Go(p, Travel::New));
+                    }
+                    if nav(ui, Glyph::Refresh, current.is_some(), "Refresh", "F5") {
+                        action = current.clone().map(|p| Action::Go(p, Travel::Refresh));
+                    }
+                    ui.add_space(4.0);
+                    let go_w = view::button_width(ui, "Go");
+                    let w = (ui.available_width() - go_w - ui.spacing().item_spacing.x).max(120.0);
+                    if !busy && self.dialog.is_none() {
+                        view::accept_value(ui, egui::Id::new("file_address"), &mut self.address);
+                    }
                     let e = ui.add_enabled(
                         !busy,
                         egui::TextEdit::singleline(&mut self.address)
                             .id(egui::Id::new("file_address"))
-                            .margin(egui::Margin::symmetric(8, 6))
-                            .min_size(Vec2::new(w, 32.0))
+                            .margin(egui::Margin::symmetric(8, 4))
+                            .min_size(Vec2::new(w, 30.0))
                             .vertical_align(Align::Center)
-                            .desired_width(w)
+                            // egui adds the 2 x 8 px margin to this width.
+                            .desired_width(w - 16.0)
                             .font(egui::TextStyle::Monospace)
                             .hint_text("Folder path"),
                     );
                     if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::L)) {
                         e.request_focus();
                     }
-                    if ui.add_enabled(!busy, egui::Button::new("Go")).clicked()
+                    if ui
+                        .add_enabled(!busy, egui::Button::new("Go"))
+                        .on_hover_text("Open the typed path (Enter, Ctrl+L to edit)")
+                        .clicked()
                         || e.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
                     {
                         action = Some(Action::Go(PathBuf::from(&self.address), Travel::New));
                     }
                 });
-                ui.add_space(3.0);
-                ui.horizontal_wrapped(|ui| {
-                    let clipboard_ready = self.clipboard.is_some() && ready && cfg!(windows);
-                    for (label, enabled, a, tip) in [
-                        ("New folder", ready, Action::NewFolder, "Ctrl+Shift+N"),
-                        (
-                            "Copy",
-                            can_operate,
-                            Action::Copy(false),
-                            "Ctrl+C (Dust clipboard)",
-                        ),
-                        (
-                            "Cut",
-                            can_operate,
-                            Action::Copy(true),
-                            "Ctrl+X (Dust clipboard)",
-                        ),
-                        ("Paste", clipboard_ready, Action::Paste, "Ctrl+V"),
-                        ("Rename", can_operate && one, Action::Rename, "F2"),
-                        ("Recycle", can_operate, Action::Recycle, "Delete"),
-                        ("Properties", ready && one, Action::Properties, "Alt+Enter"),
-                        (
-                            "Copy path",
-                            ready,
-                            Action::CopyPath,
-                            "Copy text path to system clipboard",
-                        ),
-                    ] {
-                        if ui
-                            .add_enabled(enabled, egui::Button::new(label))
-                            .on_hover_text(tip)
-                            .clicked()
-                        {
-                            action = Some(a);
-                        }
-                    }
-                    if view::primary(ui, "Analyze storage", ready, p)
-                        .on_hover_text("Scan the selected folder, or the current folder")
-                        .clicked()
-                    {
-                        action = Some(Action::Analyze);
-                    }
-                });
+                ui.add_space(4.0);
+                self.commands(ui, p, ready, can_operate, one, &mut action);
             });
         egui::TopBottomPanel::bottom("files_status")
             .frame(
                 Frame::NONE
                     .fill(p.surface)
-                    .inner_margin(egui::Margin::symmetric(20, 8)),
+                    .inner_margin(egui::Margin::symmetric(16, 5)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    view::label(
-                        ui,
-                        format!(
-                            "{} shown · {} selected",
-                            visible.len(),
-                            self.selection.len()
-                        ),
-                        p,
+                let right = if busy { "Working…" } else { view::VERSION };
+                view::status(ui, right, p, |ui| {
+                    let mut text = format!(
+                        "{} {} · {} selected",
+                        visible.len(),
+                        if visible.len() == 1 { "item" } else { "items" },
+                        self.selection.len()
                     );
                     if let Some(c) = &self.clipboard {
-                        ui.separator();
-                        view::label(
-                            ui,
-                            format!(
-                                "{} {} in Dust clipboard",
-                                c.paths.len(),
-                                if c.cut { "cut" } else { "copied" }
-                            ),
-                            p,
+                        text += &format!(
+                            " · {} {} in Dust clipboard",
+                            c.paths.len(),
+                            if c.cut { "cut" } else { "copied" }
                         );
                     }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        view::label(ui, if busy { "Working…" } else { "Files  /  v0.4" }, p);
-                    });
+                    view::caption(ui, text, p);
                 });
             });
+        let narrow = ctx.screen_rect().width() < 900.0;
         egui::SidePanel::left("places")
-            .exact_width(178.0)
+            .exact_width(if narrow { 148.0 } else { 172.0 })
             .resizable(false)
             .frame(
                 Frame::NONE
                     .fill(p.surface)
-                    .inner_margin(egui::Margin::symmetric(15, 15)),
+                    .inner_margin(egui::Margin::symmetric(8, 12)),
             )
             .show(ctx, |ui| {
-                ui.label(RichText::new("PLACES").size(12.0).color(p.muted).strong());
-                ui.add_space(5.0);
-                if ui
-                    .add_enabled(
-                        !busy,
-                        egui::Button::new("Home").min_size(Vec2::new(140.0, 33.0)),
-                    )
+                ui.spacing_mut().item_spacing.y = 2.0;
+                let heading = |ui: &mut egui::Ui, text: &str| {
+                    ui.add_space(2.0);
+                    ui.label(RichText::new(text).size(12.0).color(p.muted).strong());
+                    ui.add_space(2.0);
+                };
+                heading(ui, "Places");
+                let at_home = current.as_deref() == Some(self.home.as_path());
+                if view::place(ui, "Home", at_home, !busy, p)
+                    .on_hover_text(self.home.display().to_string())
                     .clicked()
                 {
                     action = Some(Action::Go(self.home.clone(), Travel::New));
                 }
-                ui.add_space(8.0);
-                ui.separator();
-                ui.label(RichText::new("DRIVES").size(12.0).color(p.muted).strong());
+                ui.add_space(10.0);
+                heading(ui, "Drives");
                 egui::ScrollArea::vertical()
-                    .max_height((ui.available_height() - 90.0).max(80.0))
+                    .id_salt("drives")
+                    .auto_shrink([false, true])
                     .show(ui, |ui| {
                         for d in &self.drives {
-                            let active = current.as_ref().is_some_and(|p| p.starts_with(d));
-                            if ui
-                                .add_enabled(
-                                    !busy,
-                                    egui::Button::new(d.display().to_string())
-                                        .selected(active)
-                                        .min_size(Vec2::new(140.0, 33.0)),
-                                )
-                                .clicked()
+                            let active =
+                                !at_home && current.as_ref().is_some_and(|p| p.starts_with(d));
+                            if view::place(ui, &d.display().to_string(), active, !busy, p).clicked()
                             {
                                 action = Some(Action::Go(d.clone(), Travel::New));
                             }
                         }
                     });
-                ui.add_space(8.0);
-                if ui
-                    .add_enabled(
-                        ready && cfg!(windows),
-                        egui::Button::new("Open in Explorer"),
-                    )
-                    .clicked()
-                {
-                    action = Some(Action::External);
-                }
             });
         egui::CentralPanel::default()
-            .frame(
-                Frame::NONE
-                    .fill(p.canvas)
-                    .inner_margin(egui::Margin::symmetric(20, 14)),
-            )
+            .frame(Frame::NONE.fill(p.canvas).inner_margin(egui::Margin {
+                left: 16,
+                right: 16,
+                top: 8,
+                bottom: 4,
+            }))
             .show(ctx, |ui| {
+                // The breadcrumb is the heading: the current folder is the last, larger segment.
+                ui.horizontal(|ui| {
+                    let gap = ui.spacing().item_spacing.x;
+                    let hidden_w = view::button_width(ui, "Hidden") + 14.0;
+                    let crumb_w = (ui.available_width() - 190.0 - hidden_w - gap * 3.0).max(120.0);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(crumb_w, 32.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.set_width(crumb_w);
+                            egui::ScrollArea::horizontal()
+                                .id_salt("file_crumbs")
+                                .stick_to_right(true)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 2.0;
+                                        ui.spacing_mut().button_padding.x = 6.0;
+                                        let crumbs = breadcrumbs(current.as_deref());
+                                        if crumbs.is_empty() {
+                                            view::title(ui, "Files", p);
+                                        }
+                                        let last = crumbs.len().saturating_sub(1);
+                                        for (i, (name, path)) in crumbs.into_iter().enumerate() {
+                                            if i > 0 {
+                                                view::chevron(ui, p);
+                                            }
+                                            if i == last {
+                                                if i > 0 {
+                                                    ui.add_space(4.0);
+                                                }
+                                                ui.label(
+                                                    RichText::new(name)
+                                                        .font(theme::heading(17.0))
+                                                        .color(p.text),
+                                                );
+                                            } else if view::crumb(
+                                                ui,
+                                                &name,
+                                                &path.display().to_string(),
+                                                p,
+                                            )
+                                            .clicked()
+                                            {
+                                                action = Some(Action::Go(path, Travel::New));
+                                            }
+                                        }
+                                    });
+                                });
+                        },
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .checkbox(&mut self.hidden, "Hidden")
+                            .on_hover_text("Show hidden and system items")
+                            .changed()
+                        {
+                            self.selection.clear();
+                            self.anchor = None;
+                            self.cursor = None;
+                            ctx.request_repaint();
+                        }
+                        let set = self.dialog.is_none()
+                            && view::accept_value(
+                                ui,
+                                egui::Id::new("file_filter"),
+                                &mut self.filter,
+                            );
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut self.filter)
+                                .id(egui::Id::new("file_filter"))
+                                .margin(egui::Margin::symmetric(8, 4))
+                                .min_size(Vec2::new(190., 30.))
+                                .vertical_align(Align::Center)
+                                .desired_width(174.0)
+                                .hint_text("Filter this folder"),
+                        );
+                        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::F)) {
+                            r.request_focus();
+                        }
+                        if r.changed() || set {
+                            self.selection.clear();
+                            self.anchor = None;
+                            self.cursor = None;
+                            ctx.request_repaint();
+                        }
+                    });
+                });
                 if !self.error.is_empty() {
                     ui.add(egui::Label::new(RichText::new(&self.error).color(p.error)).wrap());
                 }
@@ -976,114 +1064,55 @@ impl Files {
                         );
                     });
                 }
-                ui.horizontal(|ui| {
-                    let name = current
-                        .as_ref()
-                        .map(|p| {
-                            p.file_name()
-                                .unwrap_or(p.as_os_str())
-                                .to_string_lossy()
-                                .into_owned()
-                        })
-                        .unwrap_or_else(|| "Files".into());
-                    ui.add(
-                        egui::Label::new(RichText::new(name).font(theme::heading(24.0))).truncate(),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.checkbox(&mut self.hidden, "Hidden").changed() {
-                            self.selection.clear();
-                            self.anchor = None;
-                            ctx.request_repaint();
-                        }
-                        let r = ui.add(
-                            egui::TextEdit::singleline(&mut self.filter)
-                                .id(egui::Id::new("file_filter"))
-                                .margin(egui::Margin::symmetric(7, 5))
-                                .min_size(Vec2::new(185., 30.))
-                                .vertical_align(Align::Center)
-                                .desired_width(185.0)
-                                .hint_text("Filter this folder"),
-                        );
-                        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::F)) {
-                            r.request_focus();
-                        }
-                        if r.changed() {
-                            self.selection.clear();
-                            self.anchor = None;
-                            ctx.request_repaint();
-                        }
-                    });
-                });
-                ui.separator();
+                ui.add_space(4.0);
                 let w = ui.available_width();
                 let show_modified = w >= 680.0;
                 let show_type = w >= 510.0;
-                let size_w = 105.;
-                let type_w = if show_type { 128. } else { 0. };
-                let mod_w = if show_modified { 115. } else { 0. };
-                let name_w = (w - size_w - type_w - mod_w - 18.).max(100.);
-                let mut heading = |ui: &mut egui::Ui, label: &str, sort: Sort, width: f32| {
-                    let marker = if self.sort == sort {
-                        if self.descending { " ↓" } else { " ↑" }
-                    } else {
-                        ""
-                    };
-                    let (rect, response) =
-                        ui.allocate_exact_size(Vec2::new(width, 29.), Sense::click());
-                    let painter = ui.painter();
-                    if response.hovered() {
-                        painter.rect_filled(rect, 3., p.hover);
+                let size_w = 105.0;
+                let type_w = if show_type { 128.0 } else { 0.0 };
+                let mod_w = if show_modified { 115.0 } else { 0.0 };
+                let name_w = (w - size_w - type_w - mod_w - 6.0).max(100.0);
+                let (header, _) =
+                    ui.allocate_exact_size(Vec2::new(w, view::HEADER_H), Sense::hover());
+                ui.painter().line_segment(
+                    [header.left_bottom(), header.right_bottom()],
+                    Stroke::new(1.0_f32, p.line),
+                );
+                let mut x = header.left();
+                for (sort, text, width, inset) in [
+                    (Sort::Name, "Name", name_w, Some(36.0)),
+                    (Sort::Type, "Type", type_w, Some(4.0)),
+                    (Sort::Size, "Size", size_w, None),
+                    (Sort::Modified, "Modified", mod_w, Some(8.0)),
+                ] {
+                    if width <= 0.0 {
+                        continue;
                     }
-                    let (anchor, align) = match sort {
-                        Sort::Name => (
-                            Pos2::new(rect.left() + 36., rect.center().y),
-                            egui::Align2::LEFT_CENTER,
-                        ),
-                        Sort::Size => (
-                            Pos2::new(rect.right() - 10., rect.center().y),
-                            egui::Align2::RIGHT_CENTER,
-                        ),
-                        _ => (
-                            Pos2::new(rect.left() + 3., rect.center().y),
-                            egui::Align2::LEFT_CENTER,
-                        ),
-                    };
-                    painter.text(
-                        anchor,
-                        align,
-                        format!("{label}{marker}"),
-                        egui::FontId::proportional(13.),
-                        p.muted,
+                    let rect = Rect::from_min_size(
+                        Pos2::new(x, header.top()),
+                        Vec2::new(width, header.height()),
                     );
-                    if response.clicked() {
-                        ctx.request_repaint();
+                    x += width;
+                    let sorted = (self.sort == sort).then_some(!self.descending);
+                    let id = ui.id().with(("files_sort", text));
+                    if view::header_cell(ui, rect, id, text, inset, sorted, p).clicked() {
                         if self.sort == sort {
                             self.descending = !self.descending;
                         } else {
                             self.sort = sort;
                             self.descending = false;
                         }
+                        ctx.request_repaint();
                     }
-                };
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 3.;
-                    heading(ui, "Name", Sort::Name, name_w);
-                    if show_type {
-                        heading(ui, "Type", Sort::Type, type_w);
-                    }
-                    heading(ui, "Size", Sort::Size, size_w);
-                    if show_modified {
-                        heading(ui, "Modified", Sort::Modified, mod_w);
-                    }
-                });
+                }
                 if visible.is_empty() && !busy {
-                    ui.add_space(25.0);
+                    ui.add_space(20.0);
                     view::label(
                         ui,
                         if current.is_none() {
                             "Choose a drive or folder."
                         } else if self.filter.is_empty() {
-                            "No visible items in this folder. Create a folder or enable Hidden."
+                            "No visible items in this folder. Create a folder or turn on Hidden."
                         } else {
                             "No matching items. Clear the filter."
                         },
@@ -1091,145 +1120,317 @@ impl Files {
                     );
                     return;
                 }
-                ui.spacing_mut().item_spacing.y = 0.;
-                egui::ScrollArea::vertical()
-                    .id_salt(("file_rows", current.clone()))
-                    .auto_shrink([false, false])
-                    .show_rows(ui, 34.0, visible.len(), |ui, range| {
-                        ui.spacing_mut().item_spacing.y = 0.;
-                        for i in range {
-                            let e = &visible[i];
-                            let is_selected = self.selection.contains(&e.path);
-                            let (rect, _) =
-                                ui.allocate_exact_size(Vec2::new(w - 6., 34.), Sense::hover());
-                            let r = ui.interact(
-                                rect,
-                                ui.make_persistent_id(("file", &e.path)),
-                                Sense::click(),
-                            );
-                            #[cfg(test)]
-                            if i == 0 {
-                                self.first_row = Some(rect);
-                            }
-                            let selected_fill = if is_selected {
-                                p.selected
-                            } else if r.hovered() {
-                                p.hover
-                            } else {
-                                p.canvas
-                            };
-                            let paint = ui.painter();
-                            paint.rect_filled(rect, 3., selected_fill);
-                            if is_selected {
-                                paint.rect_filled(
-                                    Rect::from_min_size(rect.min, Vec2::new(3., rect.height())),
-                                    0.,
-                                    p.accent,
-                                );
-                            }
-                            let center = rect.center().y;
-                            view::icon(
+                let list_focused = view::list_focus(ui, list_id, "Files in this folder");
+                let cursor = self
+                    .cursor
+                    .as_ref()
+                    .and_then(|c| visible.iter().position(|e| &e.path == c));
+                view::rows(
+                    ui,
+                    list_id,
+                    ("file_rows", current.clone()),
+                    visible.len(),
+                    |ui, i| {
+                        let e = &visible[i];
+                        let is_selected = self.selection.contains(&e.path);
+                        let (rect, _) =
+                            ui.allocate_exact_size(Vec2::new(w - 6., view::ROW_H), Sense::hover());
+                        let r = ui.interact(
+                            rect,
+                            ui.make_persistent_id(("file", &e.path)),
+                            Sense::CLICK,
+                        );
+                        #[cfg(test)]
+                        if i == 0 {
+                            self.first_row = Some(rect);
+                        }
+                        let size = if e.dir || e.link {
+                            String::new()
+                        } else {
+                            model::bytes(e.size)
+                        };
+                        r.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::WidgetType::SelectableLabel,
+                                true,
+                                is_selected,
+                                [e.name.as_str(), &e.kind(), &size]
+                                    .iter()
+                                    .filter(|s| !s.is_empty())
+                                    .copied()
+                                    .collect::<Vec<_>>()
+                                    .join(", "),
+                            )
+                        });
+                        let paint = ui.painter();
+                        view::paint_row(
+                            paint,
+                            rect,
+                            is_selected,
+                            r.hovered(),
+                            list_focused && cursor == Some(i),
+                            p,
+                        );
+                        let center = rect.center().y;
+                        view::icon(
+                            paint,
+                            rect.left() + 12.,
+                            center,
+                            e.dir,
+                            if e.dir { p.accent } else { p.muted },
+                        );
+                        let color = if self
+                            .clipboard
+                            .as_ref()
+                            .is_some_and(|c| c.cut && c.paths.contains(&e.path))
+                        {
+                            p.muted
+                        } else {
+                            p.text
+                        };
+                        let left = rect.left();
+                        let col = |x: f32, width: f32| {
+                            Rect::from_min_max(
+                                Pos2::new(left + x, rect.top()),
+                                Pos2::new(left + x + width - 8., rect.bottom()),
+                            )
+                        };
+                        view::clipped_text(paint, col(36., name_w - 36.), &e.name, 14., color);
+                        let mut x = name_w;
+                        if show_type {
+                            view::clipped_text(
                                 paint,
-                                rect.left() + 10.,
-                                center,
-                                e.dir,
-                                if e.dir { p.accent } else { p.muted },
+                                col(x + 4., type_w - 4.),
+                                &e.kind(),
+                                13.,
+                                p.muted,
                             );
-                            let color = if self
-                                .clipboard
-                                .as_ref()
-                                .is_some_and(|c| c.cut && c.paths.contains(&e.path))
-                            {
-                                p.muted
-                            } else {
-                                p.text
-                            };
-                            let left = rect.left();
-                            let col = |x: f32, width: f32| {
-                                Rect::from_min_max(
-                                    Pos2::new(left + x, rect.top()),
-                                    Pos2::new(left + x + width - 8., rect.bottom()),
-                                )
-                            };
-                            view::clipped_text(paint, col(36., name_w - 30.), &e.name, 14., color);
-                            let mut x = name_w;
-                            if show_type {
-                                view::clipped_text(paint, col(x, type_w), &e.kind(), 13., p.muted);
-                                x += type_w + 3.;
-                            }
-                            let size = if e.dir || e.link {
-                                "—".into()
-                            } else {
-                                model::bytes(e.size)
-                            };
-                            paint.with_clip_rect(col(x, size_w)).text(
-                                Pos2::new(left + x + size_w - 10., center),
-                                egui::Align2::RIGHT_CENTER,
-                                size,
-                                egui::FontId::proportional(13.),
-                                p.text,
+                            x += type_w;
+                        }
+                        paint.with_clip_rect(col(x, size_w)).text(
+                            Pos2::new(left + x + size_w - 8., center),
+                            egui::Align2::RIGHT_CENTER,
+                            size,
+                            egui::FontId::monospace(12.5),
+                            p.text,
+                        );
+                        x += size_w;
+                        if show_modified && e.modified.is_some() {
+                            view::clipped_text(
+                                paint,
+                                col(x + 8., mod_w - 8.),
+                                &age(e.modified),
+                                12.5,
+                                p.muted,
                             );
-                            x += size_w + 3.;
-                            if show_modified {
-                                view::clipped_text(
-                                    paint,
-                                    col(x, mod_w),
-                                    &age(e.modified),
-                                    12.,
-                                    p.muted,
-                                );
-                            }
-                            paint.line_segment(
-                                [rect.left_bottom(), rect.right_bottom()],
-                                Stroke::new(0.5_f32, p.line),
-                            );
-                            if !busy && r.clicked() {
-                                self.select(&e.path, &visible, ctx.input(|i| i.modifiers));
-                            }
-                            if !busy && r.double_clicked() {
-                                action = Some(Action::Open(e.path.clone()));
-                            }
-                            if !busy && r.secondary_clicked() && !self.selection.contains(&e.path) {
-                                self.select(&e.path, &visible, egui::Modifiers::NONE);
-                            }
-                            if !busy {
-                                r.clone().context_menu(|ui| {
-                                    let n = self.selection.len();
-                                    let safe = self.can_mutate();
-                                    if ui
-                                        .add_enabled(!e.link && n == 1, egui::Button::new("Open"))
-                                        .clicked()
-                                    {
-                                        action = Some(Action::Open(e.path.clone()));
+                        }
+                        if !busy && r.clicked() {
+                            self.select(&e.path, &visible, ctx.input(|i| i.modifiers));
+                            ui.memory_mut(|m| m.request_focus(list_id));
+                        }
+                        if !busy && r.double_clicked() {
+                            action = Some(Action::Open(e.path.clone()));
+                        }
+                        if !busy && r.secondary_clicked() && !self.selection.contains(&e.path) {
+                            self.select(&e.path, &visible, egui::Modifiers::NONE);
+                        }
+                        if !busy {
+                            r.clone().context_menu(|ui| {
+                                let n = self.selection.len();
+                                let safe = self.can_mutate();
+                                if ui
+                                    .add_enabled(!e.link && n == 1, egui::Button::new("Open"))
+                                    .clicked()
+                                {
+                                    action = Some(Action::Open(e.path.clone()));
+                                    ui.close();
+                                }
+                                for (label, enabled, a) in [
+                                    ("Cut", safe, Action::Copy(true)),
+                                    ("Copy", safe, Action::Copy(false)),
+                                    ("Rename", safe && n == 1, Action::Rename),
+                                    ("Recycle", safe, Action::Recycle),
+                                    ("Properties", n == 1, Action::Properties),
+                                    ("Copy path", true, Action::CopyPath),
+                                    ("Analyze storage", e.dir && n == 1, Action::Analyze),
+                                ] {
+                                    if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                                        action = Some(a);
                                         ui.close();
                                     }
-                                    for (label, enabled, a) in [
-                                        ("Copy", safe, Action::Copy(false)),
-                                        ("Cut", safe, Action::Copy(true)),
-                                        ("Rename", safe && n == 1, Action::Rename),
-                                        ("Copy path", true, Action::CopyPath),
-                                        ("Analyze storage", e.dir && n == 1, Action::Analyze),
-                                        ("Properties", n == 1, Action::Properties),
-                                        ("Recycle", safe, Action::Recycle),
-                                    ] {
-                                        if ui
-                                            .add_enabled(enabled, egui::Button::new(label))
-                                            .clicked()
-                                        {
-                                            action = Some(a);
-                                            ui.close();
-                                        }
-                                    }
-                                });
-                            }
-                            r.on_hover_text(e.path.display().to_string());
+                                }
+                            });
                         }
-                    });
+                        r.on_hover_text(e.path.display().to_string());
+                    },
+                );
             });
         let result = action.and_then(|a| self.handle(ctx, a));
         self.prompt(ctx, p);
         result
     }
+    /// One row of grouped commands. Groups that do not fit move into "More" from the right.
+    fn commands(
+        &self,
+        ui: &mut egui::Ui,
+        p: Palette,
+        ready: bool,
+        can_operate: bool,
+        one: bool,
+        action: &mut Option<Action>,
+    ) {
+        let paste = self.clipboard.is_some() && ready && cfg!(windows);
+        let groups: Vec<Vec<(&str, bool, Action, &str)>> = vec![
+            vec![(
+                "New folder",
+                ready,
+                Action::NewFolder,
+                "Create a folder here (Ctrl+Shift+N)",
+            )],
+            vec![
+                (
+                    "Cut",
+                    can_operate,
+                    Action::Copy(true),
+                    "Cut to the Dust clipboard (Ctrl+X)",
+                ),
+                (
+                    "Copy",
+                    can_operate,
+                    Action::Copy(false),
+                    "Copy to the Dust clipboard (Ctrl+C)",
+                ),
+                (
+                    "Paste",
+                    paste,
+                    Action::Paste,
+                    "Paste into this folder (Ctrl+V)",
+                ),
+            ],
+            vec![
+                (
+                    "Rename",
+                    can_operate && one,
+                    Action::Rename,
+                    "Rename the selected item (F2)",
+                ),
+                (
+                    "Recycle",
+                    can_operate,
+                    Action::Recycle,
+                    "Move the selection to the Recycle Bin (Delete)",
+                ),
+                (
+                    "Properties",
+                    ready && one,
+                    Action::Properties,
+                    "Details of the selected item (Alt+Enter)",
+                ),
+            ],
+            vec![
+                (
+                    "Copy path",
+                    ready,
+                    Action::CopyPath,
+                    "Copy the text path to the system clipboard",
+                ),
+                (
+                    "Open in Explorer",
+                    ready && cfg!(windows),
+                    Action::External,
+                    "Open this folder in Windows Explorer",
+                ),
+            ],
+        ];
+        let gap = ui.spacing().item_spacing.x;
+        let sep = 6.0 + gap;
+        let widths: Vec<f32> = groups
+            .iter()
+            .map(|g| g.iter().map(|c| view::button_width(ui, c.0) + gap).sum())
+            .collect();
+        let primary = view::button_width(ui, "Analyze storage").max(96.0) + gap;
+        let more = view::button_width(ui, "More") + gap + sep;
+        let mut inline = groups.len();
+        while inline > 1 {
+            let used = widths[..inline].iter().sum::<f32>()
+                + sep * (inline - 1) as f32
+                + if inline < groups.len() { more } else { 0.0 }
+                + primary;
+            if used <= ui.available_width() {
+                break;
+            }
+            inline -= 1;
+        }
+        ui.horizontal(|ui| {
+            for (n, group) in groups[..inline].iter().enumerate() {
+                if n > 0 {
+                    ui.separator();
+                }
+                for (text, enabled, a, tip) in group {
+                    if view::command(ui, text, *enabled, tip).clicked() {
+                        *action = Some(a.clone());
+                    }
+                }
+            }
+            if inline < groups.len() {
+                ui.separator();
+                egui::containers::menu::MenuButton::from_button(
+                    egui::Button::new("More")
+                        .frame_when_inactive(false)
+                        .min_size(Vec2::new(0.0, 30.0)),
+                )
+                .ui(ui, |ui| {
+                    for group in &groups[inline..] {
+                        for (text, enabled, a, tip) in group {
+                            if ui
+                                .add_enabled(*enabled, egui::Button::new(*text))
+                                .on_hover_text(*tip)
+                                .clicked()
+                            {
+                                *action = Some(a.clone());
+                                ui.close();
+                            }
+                        }
+                    }
+                });
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if view::primary(ui, "Analyze storage", ready, p)
+                    .on_hover_text("Measure the selected folder, or this folder, with Dust")
+                    .clicked()
+                {
+                    *action = Some(Action::Analyze);
+                }
+            });
+        });
+    }
+}
+
+/// Clickable ancestors of `path`, root first. A drive root is shown as `C:`.
+fn breadcrumbs(path: Option<&Path>) -> Vec<(String, PathBuf)> {
+    let Some(path) = path else {
+        return vec![];
+    };
+    let mut out: Vec<(String, PathBuf)> = path
+        .ancestors()
+        .map(|a| {
+            let name = a
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| {
+                    let s = a.to_string_lossy();
+                    let t = s.trim_end_matches(['\\', '/']);
+                    if t.is_empty() {
+                        s.into_owned()
+                    } else {
+                        t.to_owned()
+                    }
+                });
+            (name, a.to_path_buf())
+        })
+        .collect();
+    out.reverse();
+    out
 }
 
 #[cfg(test)]
@@ -1306,6 +1507,74 @@ mod tests {
         x.handle(&ctx, Action::Open(junction));
         assert!(x.error.contains("not followed"), "{}", x.error);
         assert!(!x.busy());
+    }
+    #[test]
+    fn arrow_keys_move_and_extend_selection() {
+        let t = tempfile::tempdir().unwrap();
+        for n in ["a", "b", "c", "d"] {
+            fs::write(t.path().join(n), n).unwrap();
+        }
+        let mut x = Files::default();
+        x.apply_listing(Travel::New, list(t.path().into()).unwrap());
+        x.drives = vec![t.path().into()];
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx);
+        theme::apply(&ctx, true);
+        let key = |key, shift: bool| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: if shift {
+                egui::Modifiers::SHIFT
+            } else {
+                egui::Modifiers::NONE
+            },
+        };
+        let frame = |x: &mut Files, events: Vec<egui::Event>| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1320., 700.))),
+                    events,
+                    ..Default::default()
+                },
+                |c| {
+                    x.render(c, Palette::new(true));
+                },
+            );
+        };
+        let names = |x: &Files| {
+            x.selection
+                .iter()
+                .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        frame(&mut x, vec![]);
+        frame(&mut x, vec![key(egui::Key::ArrowDown, false)]);
+        assert_eq!(names(&x), ["a"]);
+        frame(&mut x, vec![key(egui::Key::ArrowDown, false)]);
+        assert_eq!(names(&x), ["b"]);
+        frame(
+            &mut x,
+            vec![
+                key(egui::Key::ArrowDown, true),
+                key(egui::Key::ArrowDown, true),
+            ],
+        );
+        assert_eq!(names(&x), ["b", "c", "d"]);
+        frame(&mut x, vec![key(egui::Key::Home, false)]);
+        assert_eq!(names(&x), ["a"]);
+        frame(&mut x, vec![key(egui::Key::End, false)]);
+        assert_eq!(names(&x), ["d"]);
+    }
+    #[test]
+    fn breadcrumbs_start_at_the_root() {
+        let p = std::env::temp_dir().join("Folder A").join("B");
+        let c = breadcrumbs(Some(&p));
+        assert_eq!(c.last().unwrap(), &("B".to_owned(), p.clone()));
+        assert_eq!(c[c.len() - 2].0, "Folder A");
+        assert!(c[0].0 == "/" || !c[0].0.ends_with(['\\', '/']));
+        assert!(breadcrumbs(None).is_empty());
     }
     #[test]
     fn range_selection_and_clipboard_safety() {
