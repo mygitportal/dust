@@ -2,7 +2,7 @@
 
 **Updated:** 2026-12-30 (WIB)  
 **Current version:** 0.4.0 beta (version number not bumped for the layout overhaul)  
-**Source baseline:** [2f0e3235b9a1061e91bb625df9d8367b7351076a](https://github.com/mygitportal/dust/commit/2f0e3235b9a1061e91bb625df9d8367b7351076a), branch `master`. Later work is on branch `mygitportal/koi`: `9783195` (Windows P0 fixes) and the layout overhaul commit after it. Neither is pushed or merged.  
+**Source baseline:** [2f0e3235b9a1061e91bb625df9d8367b7351076a](https://github.com/mygitportal/dust/commit/2f0e3235b9a1061e91bb625df9d8367b7351076a), branch `master`. Later work is on branch `mygitportal/koi`: `9783195` (Windows P0 fixes), `1380beb` (layout overhaul) and `73928cc` (light accent contrast). None of it is pushed or merged.  
 **Upstream CLI baseline:** bootandy/dust at `4ffd80333c4e812e5b2b111faf7ab0f736d86a0b` (du-dust 1.2.8, Apache-2.0).
 
 ## Purpose and current state
