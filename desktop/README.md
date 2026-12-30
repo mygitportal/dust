@@ -13,8 +13,15 @@ is requested, and no scan happens until you press the button.
 
 - Allocated disk usage vs apparent file length, with exact-byte JSON from Dust.
 - Explorer layout with left-aligned paths, fixed size/share columns, a
-  proportional interactive storage map, and an entry inspector. Click the Name
-  or Size column heading to sort; a caret marks the active order.
+  proportional interactive storage map, and an entry inspector. The list and
+  map start directly under the location bar; the open folder's breadcrumb,
+  size and share are in one summary line below them, with the map toggle and
+  search. Click the Name or Size column heading to sort; a caret marks the
+  active order. Right-click a row to open it, scan it as a folder or copy its path.
+- Inside a scan the list starts with a `..` row: double-click it or press Enter
+  to open the parent folder.
+- Scan warnings sit in the status line: **Display limit reached** opens Scan
+  options; **N Dust warnings** shows what Dust could not read.
 - Search **displayed** descendants. Double-click a folder or press Enter on a
   selected row/treemap block to open it. Already displayed children open instantly;
   a folder at the display boundary is scanned only when opened. The analysis mode never launches files.

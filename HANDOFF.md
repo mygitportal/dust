@@ -2,7 +2,7 @@
 
 **Updated:** 2026-12-30 (WIB)  
 **Current version:** 0.4.0 beta (version number not bumped for the layout overhaul)  
-**Source baseline:** [2f0e3235b9a1061e91bb625df9d8367b7351076a](https://github.com/mygitportal/dust/commit/2f0e3235b9a1061e91bb625df9d8367b7351076a), branch `master`. Later work is on branch `mygitportal/koi`: `9783195` (Windows P0 fixes), `1380beb` (layout overhaul) and `73928cc` (light accent contrast). None of it is pushed or merged.  
+**Source baseline:** [2f0e3235b9a1061e91bb625df9d8367b7351076a](https://github.com/mygitportal/dust/commit/2f0e3235b9a1061e91bb625df9d8367b7351076a), branch `master`. Later work is on branch `mygitportal/koi`: `9783195` (Windows P0 fixes), `1380beb` (layout overhaul), `73928cc` (light accent contrast) and the Analyze storage re-layout after them. None of it is pushed or merged.  
 **Upstream CLI baseline:** bootandy/dust at `4ffd80333c4e812e5b2b111faf7ab0f736d86a0b` (du-dust 1.2.8, Apache-2.0).
 
 ## Purpose and current state
@@ -15,7 +15,7 @@ Build a lightweight native Windows-first file manager and storage analyzer in Ru
 | 0.2 | Explorer-style redesign, proportional treemap, adaptive light/dark layout |
 | 0.3 | Double-click folders, scan-on-demand for undisplayed leaves, cached Back/Forward |
 | 0.4 | Separate live File Manager mode, drive navigation, selection, native Windows operations, properties |
-| 0.4 (layout overhaul, unreleased) | One 44 px navbar with mode tabs, the same location bar in both modes, grouped command bar with a "More" overflow, breadcrumb headings, shared 32 px table rhythm with sort carets, keyboard row navigation, accessible names and values for UI Automation, Windows font fallback for non-Latin names |
+| 0.4 (layout overhaul, unreleased) | One 44 px navbar with mode tabs, the same location bar in both modes, grouped command bar with a "More" overflow, breadcrumb headings, shared 32 px table rhythm with sort carets, keyboard row navigation, accessible names and values for UI Automation, Windows font fallback for non-Latin names. Analyze storage: list and map at the top, a one-line folder summary below them, warnings in the status line, a ".." parent row and row context menus |
 
 The app already supports live folder browsing, Back/Forward/Up, refresh, path entry, breadcrumbs, multi-selection with mouse and keyboard, sorting/filtering, hidden files, context menus, copy/cut/paste, rename, new folder, recycle, properties, Open in Explorer, and scanning a selected folder. Analysis is read-only. File operations are explicit user actions; no background mutation.
 
@@ -71,6 +71,7 @@ Same machine and toolchain as the P0 run below. 30/30 desktop tests and the opt-
 - Analyze storage: path field plus Scan folder, row selection, Open folder, Back, Forward, Up, deep breadcrumb, Storage map hide/show, search and Clear, Name/Size header sort, Scan options (measure radios, depth and entry spinners), Light/Dark/System theme, Open in File manager, Cancel scan (previous result kept), Enter on a file (refused, nothing launched), arrow keys, Home, End.
 - File manager: address plus Go, Copy then Paste, second Paste refused with "Nothing will be overwritten", New folder and Rename dialogs, Cut then Paste from C: to D:, Recycle with confirmation then restore from the Recycle Bin, Properties, filter, Hidden, breadcrumb, Home and drive places, Open in Explorer, junction row (Cut/Copy/Rename/Recycle disabled), access-denied folder (error names the folder), "More" menu at 800 px, Delete, Alt+Enter, Ctrl+Shift+N and Escape on dialogs, Enter on a folder and on a file (asks before opening), Alt+Up/Left/Right.
 - Close during a 64 GiB copy was refused while Windows managed the operation.
+- Analyze storage re-layout (owner request): list and map now start under the location bar, the folder summary is one line below them, warnings moved to the status line, and a ".." row opens the parent folder. Checked on Windows: ".." select and Enter, the Dust warnings popup (from an access-denied folder), and arrow keys after a click no longer moving focus into the summary bar (arrows are held back from egui while a list has focus).
 - Fixed while testing: non-Latin names drew as empty boxes (now loads a Windows font on first need), egui text fields ignored UI Automation SetValue, the theme menu and spinners had no accessible name, commands behind an open dialog looked enabled, the access-denied message did not name the folder, and "1 items" wording.
 - Not verified: F2 through automation (the tool sends no function keys; the handler matches Delete, which passed), opening a file after confirmation, removable or network volumes, Authenticode signing. Windows sometimes refuses to bring the window forward for keyboard input; UI Automation actions do not need it.
 

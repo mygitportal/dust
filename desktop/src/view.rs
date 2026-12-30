@@ -11,6 +11,7 @@ use eframe::egui::{
 pub const ROW_H: f32 = 32.0;
 pub const HEADER_H: f32 = 28.0;
 pub const EXPLORER_LIST: &str = "explorer_list";
+pub const FILE_LIST: &str = "file_list";
 pub const VERSION: &str = concat!("Dust Desktop ", env!("CARGO_PKG_VERSION"));
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -311,15 +312,28 @@ pub fn place(
     );
     resp
 }
-/// Status line: `right` stays visible and `left` truncates into the remaining width.
-pub fn status(ui: &mut egui::Ui, right: &str, p: Palette, left: impl FnOnce(&mut egui::Ui)) {
+/// Status line: `right` is laid out from the right edge and stays visible; `left` truncates.
+pub fn status(
+    ui: &mut egui::Ui,
+    right: impl FnOnce(&mut egui::Ui),
+    left: impl FnOnce(&mut egui::Ui),
+) {
     ui.horizontal(|ui| {
+        ui.spacing_mut().interact_size.y = 20.0;
+        ui.spacing_mut().button_padding = Vec2::new(6.0, 1.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            caption(ui, right, p);
+            right(ui);
             ui.add_space(16.0);
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), left);
         });
     });
+}
+/// A short warning in the status line. Clicking it opens the fix or the details.
+pub fn warn_link(ui: &mut egui::Ui, text: &str, tip: &str, p: Palette) -> egui::Response {
+    ui.add(
+        egui::Button::new(RichText::new(text).size(12.0).color(p.warn)).frame_when_inactive(false),
+    )
+    .on_hover_text(tip)
 }
 pub fn chevron(ui: &mut egui::Ui, p: Palette) {
     let (r, _) = ui.allocate_exact_size(Vec2::new(10.0, 20.0), Sense::hover());
@@ -330,10 +344,10 @@ pub fn chevron(ui: &mut egui::Ui, p: Palette) {
     ui.painter()
         .line_segment([c + Vec2::new(2.0, 0.0), c + Vec2::new(-2.0, 4.0)], s);
 }
-/// A parent folder in a breadcrumb trail. Long names truncate so the current folder keeps its room.
-pub fn crumb(ui: &mut egui::Ui, text: &str, tip: &str, p: Palette) -> egui::Response {
+/// A parent folder in a breadcrumb trail. Long names truncate at `max_w` so the current folder keeps its room.
+pub fn crumb(ui: &mut egui::Ui, text: &str, tip: &str, max_w: f32, p: Palette) -> egui::Response {
     ui.scope(|ui| {
-        ui.set_max_width(180.0);
+        ui.set_max_width(max_w);
         ui.add(
             egui::Button::new(RichText::new(text).color(p.muted))
                 .frame_when_inactive(false)
@@ -485,22 +499,40 @@ pub fn list_focus(ui: &egui::Ui, id: egui::Id, name: &str) -> bool {
         Sense::focusable_noninteractive(),
     );
     list.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, name));
-    let focused = list.has_focus();
-    if focused {
-        // Arrow keys move the selection here instead of moving focus to a neighbour.
-        ui.memory_mut(|m| {
-            m.set_focus_lock_filter(
-                id,
-                egui::EventFilter {
-                    vertical_arrows: true,
-                    horizontal_arrows: true,
-                    tab: false,
-                    escape: false,
-                },
-            )
-        });
-    }
-    focused
+    list.has_focus()
+}
+/// Arrow keys are taken out of the frame's input while a list has focus, before egui would
+/// use them to move focus to a neighbouring control; `list_step` reads them back.
+/// Call from `eframe::App::raw_input_hook`, before the frame starts.
+pub fn hold_list_keys(ctx: &egui::Context, raw: &mut egui::RawInput) {
+    let lists = [egui::Id::new(EXPLORER_LIST), egui::Id::new(FILE_LIST)];
+    ctx.data_mut(|d| {
+        for id in lists {
+            d.remove::<Vec<egui::Event>>(id.with("held_keys"));
+        }
+    });
+    let Some(id) = ctx.memory(|m| m.focused()).filter(|f| lists.contains(f)) else {
+        return;
+    };
+    let mut held = vec![];
+    raw.events.retain(|e| {
+        let egui::Event::Key { key, modifiers, .. } = e else {
+            return true;
+        };
+        let arrow = matches!(
+            key,
+            egui::Key::ArrowUp
+                | egui::Key::ArrowDown
+                | egui::Key::ArrowLeft
+                | egui::Key::ArrowRight
+        );
+        if arrow && !(modifiers.alt || modifiers.ctrl || modifiers.command) {
+            held.push(e.clone());
+            return false;
+        }
+        true
+    });
+    ctx.data_mut(|d| d.insert_temp(id.with("held_keys"), held));
 }
 /// Arrow keys, Home/End and Page Up/Down for a list that has focus, or when nothing else does.
 /// Returns the new row and whether Shift was held.
@@ -510,7 +542,11 @@ pub fn list_step(
     len: usize,
     current: Option<usize>,
 ) -> Option<(usize, bool)> {
-    if len == 0 || !ctx.memory(|m| m.has_focus(id) || m.focused().is_none()) {
+    let held = ctx
+        .data_mut(|d| d.remove_temp::<Vec<egui::Event>>(id.with("held_keys")))
+        .unwrap_or_default();
+    let active = ctx.memory(|m| m.has_focus(id) || m.focused().is_none());
+    if len == 0 || (!active && held.is_empty()) {
         return None;
     }
     let page = ctx
@@ -521,34 +557,39 @@ pub fn list_step(
     let last = len - 1;
     let mut cur = current;
     let mut step = None;
-    ctx.input_mut(|i| {
-        i.events.retain(|e| {
-            let egui::Event::Key {
-                key,
-                pressed: true,
-                modifiers,
-                ..
-            } = e
-            else {
-                return true;
-            };
-            if modifiers.alt || modifiers.ctrl || modifiers.command {
-                return true;
-            }
-            let next = match key {
-                egui::Key::ArrowDown => cur.map_or(0, |c| (c + 1).min(last)),
-                egui::Key::ArrowUp => cur.map_or(0, |c| c.saturating_sub(1)),
-                egui::Key::PageDown => cur.map_or(0, |c| (c + page).min(last)),
-                egui::Key::PageUp => cur.map_or(0, |c| c.saturating_sub(page)),
-                egui::Key::Home => 0,
-                egui::Key::End => last,
-                _ => return true,
-            };
-            cur = Some(next);
-            step = Some((next, modifiers.shift));
-            false
-        });
-    });
+    // True when the event moved the selection and must not reach other widgets.
+    let mut apply = |e: &egui::Event| -> bool {
+        let egui::Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } = e
+        else {
+            return false;
+        };
+        if modifiers.alt || modifiers.ctrl || modifiers.command {
+            return false;
+        }
+        let next = match key {
+            egui::Key::ArrowDown => cur.map_or(0, |c| (c + 1).min(last)),
+            egui::Key::ArrowUp => cur.map_or(0, |c| c.saturating_sub(1)),
+            egui::Key::PageDown => cur.map_or(0, |c| (c + page).min(last)),
+            egui::Key::PageUp => cur.map_or(0, |c| c.saturating_sub(page)),
+            egui::Key::Home => 0,
+            egui::Key::End => last,
+            _ => return false,
+        };
+        cur = Some(next);
+        step = Some((next, modifiers.shift));
+        true
+    };
+    for e in &held {
+        apply(e);
+    }
+    if active {
+        ctx.input_mut(|i| i.events.retain(|e| !apply(e)));
+    }
     step
 }
 /// Scroll a virtualized list so `index` is visible on the next frame.
@@ -557,6 +598,10 @@ pub fn reveal(ctx: &egui::Context, id: egui::Id, index: usize) {
         d.get_temp_mut_or_default::<ListView>(id.with("view"))
             .reveal = Some(index)
     });
+}
+/// Give a list keyboard focus from a click.
+pub fn focus_list(ui: &egui::Ui, id: egui::Id) {
+    ui.memory_mut(|m| m.request_focus(id));
 }
 /// Virtualized rows with keyboard reveal support.
 pub fn rows(
@@ -670,14 +715,17 @@ fn columns(width: f32) -> Columns {
         name_right,
     }
 }
+/// Analyzer table. `parent` adds a ".." row that opens the parent folder inside the scan.
 #[allow(clippy::too_many_arguments)]
 pub fn table(
     ui: &mut egui::Ui,
     rows: &[Row],
+    parent: Option<&[usize]>,
     selected: Option<&[usize]>,
     total: u64,
     p: Palette,
     filtered: bool,
+    busy: bool,
     sort: &mut Sort,
     location: &str,
 ) -> Option<Action> {
@@ -750,43 +798,46 @@ pub fn table(
         FontId::proportional(12.5),
         p.muted,
     );
-    if rows.is_empty() {
+    if rows.is_empty() && parent.is_none() {
         ui.add_space(24.0);
-        title(
-            ui,
-            if filtered {
-                "No matching entries"
-            } else {
-                "No displayed children"
-            },
-            p,
-        );
-        label(
-            ui,
-            if filtered {
-                "Try a different name or clear the search."
-            } else {
-                "This may be a file, an empty folder, or the display limit. Go up or scan the path with more detail."
-            },
-            p,
-        );
+        empty_note(ui, filtered, p);
         return None;
     }
+    let offset = usize::from(parent.is_some());
     let list_focused = list_focus(ui, list_id, "Folder contents");
-    let cursor = selected
-        .and_then(|s| rows.iter().position(|r| r.indices == s))
-        .unwrap_or(0);
+    let cursor = match selected {
+        Some(s) if Some(s) == parent => Some(0),
+        Some(s) => rows.iter().position(|r| r.indices == s).map(|i| i + offset),
+        None => None,
+    }
+    .unwrap_or(0);
+    if let (true, Some(parent)) = (rows.is_empty(), parent) {
+        // Keep the way up visible above the empty-folder note.
+        if let Some(a) = parent_row(ui, parent, selected, list_focused, list_id, p) {
+            action = Some(a);
+        }
+        ui.add_space(16.0);
+        empty_note(ui, filtered, p);
+        return action;
+    }
     self::rows(
         ui,
         list_id,
         ("explorer_rows", location),
-        rows.len(),
+        rows.len() + offset,
         |ui, i| {
-            let row = &rows[i];
+            if let (0, Some(parent)) = (i, parent) {
+                let focused = list_focused && cursor == 0;
+                if let Some(a) = parent_row(ui, parent, selected, focused, list_id, p) {
+                    action = Some(a);
+                }
+                return;
+            }
+            let row = &rows[i - offset];
             let (r, resp) =
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::CLICK);
             #[cfg(test)]
-            if i == 0 {
+            if i == offset {
                 ui.ctx()
                     .data_mut(|d| d.insert_temp(egui::Id::new("qa_first_row"), r));
             }
@@ -861,11 +912,104 @@ pub fn table(
             if resp.double_clicked() {
                 action = Some(Action::Activate(row.indices.clone()));
             } else if resp.clicked() {
-                ui.memory_mut(|m| m.request_focus(list_id));
+                focus_list(ui, list_id);
                 action = Some(Action::Select(row.indices.clone()));
             }
+            resp.context_menu(|ui| {
+                if row.has_children && ui.button("Open folder").clicked() {
+                    action = Some(Action::Open(row.indices.clone()));
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(!busy, egui::Button::new("Scan as folder"))
+                    .clicked()
+                {
+                    action = Some(Action::Scan(row.path.clone()));
+                    ui.close();
+                }
+                if ui.button("Copy path").clicked() {
+                    ui.ctx().copy_text(row.path.clone());
+                    ui.close();
+                }
+            });
         },
     );
+    action
+}
+fn empty_note(ui: &mut egui::Ui, filtered: bool, p: Palette) {
+    title(
+        ui,
+        if filtered {
+            "No matching entries"
+        } else {
+            "No displayed children"
+        },
+        p,
+    );
+    label(
+        ui,
+        if filtered {
+            "Try a different name or clear the search."
+        } else {
+            "This may be a file, an empty folder, or the display limit. Go up or scan the path with more detail."
+        },
+        p,
+    );
+}
+/// The ".." row: the parent folder inside the scan, opened like any other folder.
+fn parent_row(
+    ui: &mut egui::Ui,
+    parent: &[usize],
+    selected: Option<&[usize]>,
+    focused: bool,
+    list_id: egui::Id,
+    p: Palette,
+) -> Option<Action> {
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::CLICK);
+    #[cfg(test)]
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(egui::Id::new("qa_parent_row"), r));
+    let active = selected == Some(parent);
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            true,
+            active,
+            "Parent folder",
+        )
+    });
+    let resp = resp.on_hover_text("Parent folder (Alt+Up)");
+    let paint = ui.painter();
+    paint_row(paint, r, active, resp.hovered(), focused, p);
+    glyph(
+        paint,
+        Pos2::new(r.left() + 22.0, r.center().y),
+        Glyph::Up,
+        if active { p.accent } else { p.muted },
+    );
+    clipped_text(
+        paint,
+        Rect::from_min_max(
+            Pos2::new(r.left() + 40.0, r.top()),
+            Pos2::new(r.right() - 8.0, r.bottom()),
+        ),
+        "..",
+        14.0,
+        p.text,
+    );
+    let mut action = None;
+    if resp.double_clicked() {
+        action = Some(Action::Open(parent.to_vec()));
+    } else if resp.clicked() {
+        focus_list(ui, list_id);
+        action = Some(Action::Select(parent.to_vec()));
+    }
+    resp.context_menu(|ui| {
+        if ui.button("Open parent folder").clicked() {
+            action = Some(Action::Open(parent.to_vec()));
+            ui.close();
+        }
+    });
     action
 }
 pub fn map(

@@ -6,7 +6,7 @@
 
 Dial: ENERGY 1 / RHYTHM 2 / MOTION 1.
 
-**Rhythm:** one compact navbar, one location bar, then the content. Large real data is the focal point: the folder size in Analyze storage, the file list in File manager. Scan configuration is in a collapsible strip, not a persistent sidebar. A selected entry reveals its own details/actions; no decorative feed. On smaller windows the split view becomes a table with an explicit map toggle. Navigation shows the scan root and actual current path; Back/Forward restore cached views, and double-click/Enter opens displayed folders or scans their unexpanded detail on demand. Files and reparse points are not automatically launched or followed. Sorting and searching affect the displayed tree only. Empty states explain the next action; scan state shows target and elapsed time (no invented determination %); errors retain the prior results and name the path that failed; warnings remain visible. Whole drive free-space metrics are intentionally omitted because Dust reports scoped usage, not capacity.
+**Rhythm:** one compact navbar, one location bar, then the content. Large real data is the focal point: the folder list and storage map in Analyze storage, which start directly under the location bar, and the file list in File manager. The open folder's breadcrumb, size and share sit in one summary line below the list and map; scan warnings sit in the status line. Scan configuration is in a collapsible strip, not a persistent sidebar. A selected entry reveals its own details/actions; no decorative feed. On smaller windows the split view becomes a table with an explicit map toggle. Navigation shows the scan root and actual current path; Back/Forward restore cached views, and double-click/Enter opens displayed folders or scans their unexpanded detail on demand. Inside a scan the list starts with a ".." row that opens the parent folder. Files and reparse points are not automatically launched or followed. Sorting and searching affect the displayed tree only. Empty states explain the next action; scan state shows target and elapsed time (no invented determination %); errors retain the prior results and name the path that failed; warnings remain visible. Whole drive free-space metrics are intentionally omitted because Dust reports scoped usage, not capacity.
 
 **Motion 1/3:** hover/focus feedback only; no animation loops or celebratory motion. Busy state displays elapsed time and an explicit cancel control. All controls use real state. Native path picker and clipboard actions only on user interaction. No automatic scan or file mutation.
 
@@ -19,7 +19,8 @@ Both modes use the same frame, so switching modes only changes the content.
 | Navbar | 44 px | Name, two mode tabs (accent underline on the active one), theme menu |
 | Location bar | 44 px | Back, Forward, Up (and Refresh for live listings), address field, the mode's action |
 | Command bar | 38 px | File manager only: grouped text commands, Analyze storage on the right |
-| Status bar | 26 px | Counts and scan facts on the left, version on the right |
+| Summary bar | 42 px | Analyze storage only, below the list and map: breadcrumb and folder name, size and share, Open in File manager, map toggle, search (two rows below 1040 px) |
+| Status bar | 26 px | Counts and scan facts on the left; scan warnings and the version on the right |
 
 - Tables share one rhythm: 28 px header, 32 px rows, a code-drawn sort caret on the active column, sizes right-aligned in monospace.
 - Selection is a fill plus a 3 px accent edge. Keyboard focus adds a 2 px accent outline. Neither relies on hue alone.
@@ -34,9 +35,11 @@ Both modes use the same frame, so switching modes only changes the content.
 - Color: the existing warm graphite or paper palette with one ochre accent; the accent marks the primary action, the active mode and the selection, nothing else.
 - Control borders use a separate tone with at least 3:1 contrast against every surface; structural rules stay quieter because they carry no state.
 - Layout: the same navbar and location bar in both modes, so Back/Forward/Up and the address never move when the mode changes.
+- Analyze storage summary below the list: the owner asked for the list and map to start at the top; the folder name, size and share take one 42 px line instead of a 210 px header.
+- Warnings in the status line: "Display limit reached" opens Scan options and "N Dust warnings" opens the details, so they stay visible without a stack of warning rows.
 - Command bar: frameless text commands in groups (create, clipboard, item, location) keep nine actions on one 38 px row without a wall of boxes.
-- Typography: Segoe UI is the host face Windows users already read; 14 px body, 15 to 17 px section and breadcrumb headings, 22 to 26 px for the folder name and its size.
-- Spacing: 16 px panel margins and 6 px vertical item spacing; at 1600 x 900 the first analyzer row moved from y 441 to y 270, and at 1320 x 800 the first file row from y 273 to y 225.
+- Typography: Segoe UI is the host face Windows users already read; 14 px body, 15 to 17 px section, breadcrumb and summary headings, 22 px for the selected entry's size.
+- Spacing: 16 px panel margins and 6 px vertical item spacing; at 1600 x 900 the first list row is at y 148 (y 441 before the overhaul).
 - Cards: none; the content is lists and one storage map.
 - Icons: navigation arrows are drawn in code like the folder and file glyphs, so no icon font ships and every glyph follows the theme colors.
 

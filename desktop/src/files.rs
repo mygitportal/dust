@@ -140,7 +140,7 @@ enum Action {
     Analyze,
     External,
 }
-const FILE_LIST: &str = "file_list";
+const FILE_LIST: &str = view::FILE_LIST;
 type FilterKey = (String, bool, Sort, bool);
 pub struct Files {
     visible_cache: Option<(FilterKey, Arc<Vec<Entry>>)>,
@@ -886,22 +886,28 @@ impl Files {
             )
             .show(ctx, |ui| {
                 let right = if busy { "Working…" } else { view::VERSION };
-                view::status(ui, right, p, |ui| {
-                    let mut text = format!(
-                        "{} {} · {} selected",
-                        visible.len(),
-                        if visible.len() == 1 { "item" } else { "items" },
-                        self.selection.len()
-                    );
-                    if let Some(c) = &self.clipboard {
-                        text += &format!(
-                            " · {} {} in Dust clipboard",
-                            c.paths.len(),
-                            if c.cut { "cut" } else { "copied" }
+                view::status(
+                    ui,
+                    |ui| {
+                        view::caption(ui, right, p);
+                    },
+                    |ui| {
+                        let mut text = format!(
+                            "{} {} · {} selected",
+                            visible.len(),
+                            if visible.len() == 1 { "item" } else { "items" },
+                            self.selection.len()
                         );
-                    }
-                    view::caption(ui, text, p);
-                });
+                        if let Some(c) = &self.clipboard {
+                            text += &format!(
+                                " · {} {} in Dust clipboard",
+                                c.paths.len(),
+                                if c.cut { "cut" } else { "copied" }
+                            );
+                        }
+                        view::caption(ui, text, p);
+                    },
+                );
             });
         let narrow = ctx.screen_rect().width() < 900.0;
         egui::SidePanel::left("places")
@@ -991,6 +997,7 @@ impl Files {
                                                 ui,
                                                 &name,
                                                 &path.display().to_string(),
+                                                180.0,
                                                 p,
                                             )
                                             .clicked()
@@ -1226,7 +1233,7 @@ impl Files {
                         }
                         if !busy && r.clicked() {
                             self.select(&e.path, &visible, ctx.input(|i| i.modifiers));
-                            ui.memory_mut(|m| m.request_focus(list_id));
+                            view::focus_list(ui, list_id);
                         }
                         if !busy && r.double_clicked() {
                             action = Some(Action::Open(e.path.clone()));
