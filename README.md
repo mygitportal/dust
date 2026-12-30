@@ -3,7 +3,7 @@
 
 # Dust
 
-> **Desktop GUI in this fork:** [Dust Desktop (Rust + egui)](desktop/README.md) — native file manager and read-only storage analysis powered by the unchanged Dust CLI. v0.4: live drive/folder browsing, multi-selection, Windows copy/move/rename/recycle, properties, and the existing interactive storage map. Windows build script included.
+> **Desktop GUI in this fork:** [Dust Desktop (Rust + egui)](desktop/README.md) — native file manager and read-only storage analysis powered by the unchanged Dust CLI. v0.4: live drive/folder browsing, multi-selection, Windows copy/move/rename/recycle, properties, and the existing interactive storage map. Windows build script included. For developers and coding agents, see [project handoff](HANDOFF.md).
 
 du + rust = dust. Like du but more intuitive.
 

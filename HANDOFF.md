@@ -1,0 +1,101 @@
+# Dust Desktop — Engineering Handoff
+
+**Updated:** 2026-12-30 (WIB)  
+**Current version:** 0.4.0 beta  
+**Source baseline:** [2f0e3235b9a1061e91bb625df9d8367b7351076a](https://github.com/mygitportal/dust/commit/2f0e3235b9a1061e91bb625df9d8367b7351076a), branch `master`  
+**Upstream CLI baseline:** bootandy/dust at `4ffd80333c4e812e5b2b111faf7ab0f736d86a0b` (du-dust 1.2.8, Apache-2.0).
+
+## Purpose and current state
+
+Build a lightweight native Windows-first file manager and storage analyzer in Rust + egui. Preserve the original Dust CLI and its accounting behavior; the desktop wrapper is a separate crate. Windows x64 is the primary testing target.
+
+| Version | Completed |
+| --- | --- |
+| 0.1 | Native GUI around original Dust engine, async scan, exact byte parsing |
+| 0.2 | Explorer-style redesign, proportional treemap, adaptive light/dark layout |
+| 0.3 | Double-click folders, scan-on-demand for undisplayed leaves, cached Back/Forward |
+| 0.4 | Separate live File Manager mode, drive navigation, selection, native Windows operations, properties |
+
+The app already supports live folder browsing, Back/Forward/Up, refresh, path entry, multi-selection, sorting/filtering, hidden files, context menus, copy/cut/paste, rename, new folder, recycle, properties, Open in Explorer, and scanning a selected folder. Analysis is read-only. File operations are explicit user actions; no background mutation.
+
+## Source map
+
+| Path | Responsibility |
+| --- | --- |
+| `src/`, root `Cargo.toml` / `Cargo.lock` | Original Dust CLI; keep unchanged unless explicitly developing the engine |
+| `desktop/src/main.rs` | Native eframe entry point |
+| `desktop/src/app.rs` | Mode switch, state, scan worker, keyboard navigation, integration tests |
+| `desktop/src/scanner.rs` | Trusted sibling Dust executable, isolated config, bounded streams, cancellation |
+| `desktop/src/model.rs` | JSON tree, exact byte parsing, display and search helpers |
+| `desktop/src/navigation.rs` | Bounded immutable scan snapshots and history |
+| `desktop/src/files.rs` | Live filesystem listing, history, selection, internal file clipboard, modal UX, virtualized rows |
+| `desktop/src/file_ops.rs` | Path/name validation, native Windows IFileOperation, safe rename, recycle and open |
+| `desktop/src/view.rs`, `treemap.rs`, `theme.rs` | Explorer UI, geometry, palette, typography |
+| `desktop/Build-Desktop.ps1` | Local Windows portable build |
+| `desktop/tools/render-preview.py` | QA-only rendering of actual headless egui draw data |
+
+The GUI uses eframe 0.32.3, rfd 0.15.4, serde/serde_json, tempfile, and Windows bindings 0.61.3. Keep dependencies locked.
+
+## Build and verify
+
+Start from the checkout's latest branch head. Inspect existing changes first; do not reset or overwrite work in progress. Windows prerequisites: stable Rust (edition 2024), Visual Studio C++ build tools and Windows SDK. From repository root:
+
+```powershell
+cargo fmt --manifest-path desktop/Cargo.toml --check
+cargo build --locked --bin dust
+$env:DUST_TEST_ENGINE = (Resolve-Path target\debug\dust.exe).Path
+cargo test --locked --manifest-path desktop/Cargo.toml
+.\desktop\Build-Desktop.ps1
+```
+
+Run `desktop\dist\dust-desktop.exe` with `dust.exe` beside it. The build script creates the portable pair and license; a distributed ZIP should also include README, dependency license notices and SHA256 checksums. Never commit build output, secrets, machine-specific paths, or user directory listings. Do not replace the sibling engine with an untrusted executable.
+
+For the optional native Windows transfer smoke test, run this **only on Windows**; it uses disposable fixture data:
+
+```powershell
+$env:DUST_NATIVE_SMOKE = "1"
+cargo test --locked --manifest-path desktop/Cargo.toml
+Remove-Item Env:DUST_NATIVE_SMOKE
+```
+
+Linux: use the same cargo commands, with `DUST_TEST_ENGINE="$PWD/target/debug/dust"` for the tests. Native Windows transfer, rename, recycle and file launching are disabled on Linux/macOS in this version. See [desktop README](desktop/README.md) for the full build/setup guide.
+
+## Verified baseline and open testing gaps
+
+At the v0.4 baseline on 2026-12-29:
+- **23/23 automated tests passed** on Linux/headless egui, including actual Dust fixture, pointer double-click, Back/Forward, live listing, multi-selection, name/collision/self-nesting and symlink guards.
+- Windows GNU x86-64 release cross-build passed; both binaries inspected as PE32+ x86-64; portable ZIP integrity checked. The original Dust engine binary remained byte-identical to v0.3.
+- Six actual headless egui views rendered from synthetic fixture data; dark/light, wide/narrow, analyzer and file-manager layout reviewed. These are not Windows screenshots.
+- GitHub source checked against the build checkout: 10 changed files matched; 16 upstream engine files matched prior revision.
+- Distributed unsigned portable beta; no new GitHub release or desktop CI workflow was created. Authenticode signing and actual Windows v0.4 runtime are not verified.
+
+Reference checksums for the previously built portable package (not a promise of reproducible builds on another toolchain):
+
+| Artifact | SHA256 |
+| --- | --- |
+| Dust-Desktop-v0.4-Windows-x64.zip | `e3bfc9fde5ae7639b7115ab654181006db35e79c97effc0b9003919a8a424ed2` |
+| dust-desktop.exe | `0c9cd7a89a0a8514edda9ff89338fde7abff00609826e2f2999700dece1fa674` |
+| dust.exe | `ee2f0174b6e73b195eb147495ce7177b0ef4c2eb0c644bc08d7ca1db6f5bf949` |
+
+## Non-negotiable design and data safety
+
+- Follow [DESIGN.md](desktop/DESIGN.md): compact native desktop utility, matte neutral surfaces, single meaningful accent, left-aligned names and right-aligned sizes; no decorative dashboards, fake metrics, or excessive cards. Keep UI responsive; retain keyboard and narrow-window behavior.
+- Storage analyzer remains read-only. The Dust CLI is the authority for allocated/apparent byte totals. Limits affect displayed results, not disk traversal; show real warnings and stale results. Never claim a scoped scan is whole-drive free space.
+- Keep actual filesystem browsing separate from Dust's truncated JSON result tree. Do not infer a leaf is a file. Never use lossy display text as a mutation target; operate on exact paths.
+- File clipboard is **internal to Dust**, not Explorer's file clipboard. Cut moves only on explicit Paste. Do not silently overwrite, recurse into itself, auto-follow junctions/reparse points, or invoke a command interpreter for file operations.
+- Native Windows copy/move can partially complete; preserve error/aborted state and refresh. Recycle is intended for fixed local volumes only. Warn and cancel if Windows cannot recycle; no direct permanent-delete fallback. Opening a file needs confirmation. Do not request admin rights. Keep all filesystem mutations off the UI thread.
+- After any mutation, invalidate cached storage history and clearly label prior analysis stale until a new scan. Preserve user data and report unverified behavior honestly.
+
+## Next iteration — priority order
+
+1. **Windows smoke test first (P0):** on a disposable test tree, validate all file actions, native progress/cancel, Recycle Bin restore, same/different fixed-volume transfers, name collisions, locked files, long/Unicode paths and access-denied behavior. Verify no overwrite or unexpected deletion; never test using important data.
+2. **Stability (P1):** test rapid navigation, very large folders, removable drive disconnect, network-path failure, operation cancellation and close-during-operation. Verify refresh and scan invalidation. Inspect memory/latency, not synthetic FPS claims.
+3. **File-manager UX (P1 candidates):** real Windows clipboard interoperability, tabbed navigation, bookmarks, breadcrumbs, keyboard row navigation, drag-and-drop with explicit conflict handling, more detailed properties/modified timestamps. Keep action controls discoverable and keyboard-accessible. These are proposed, not implemented.
+4. **Delivery (P2 candidates):** add opt-in Windows CI build/test and downloadable artifacts; retain upstream license, notices and source attribution. Do not publish/sign releases without owner approval.
+
+## Handoff acceptance checklist
+
+- Work on the current branch or a reviewable feature branch; document exact commit.
+- Run tests through the actual application entry points, including Windows-native smoke where available; distinguish cross-build from runtime verification.
+- Confirm upstream CLI source remains unchanged, build artifacts stay out of Git, no credentials or personal paths are committed, and no permanent-delete shortcuts are introduced.
+- Update this handoff and `desktop/README.md` after each milestone with implemented features, limitations, tests, and concrete next work.
