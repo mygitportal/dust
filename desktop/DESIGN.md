@@ -36,7 +36,7 @@ Both modes use the same frame, so switching modes only changes the content.
 - Layout: the same navbar and location bar in both modes, so Back/Forward/Up and the address never move when the mode changes.
 - Command bar: frameless text commands in groups (create, clipboard, item, location) keep nine actions on one 38 px row without a wall of boxes.
 - Typography: Segoe UI is the host face Windows users already read; 14 px body, 15 to 17 px section and breadcrumb headings, 22 to 26 px for the folder name and its size.
-- Spacing: 16 px panel margins and 6 px vertical item spacing give back about 120 px of the old header to the list.
+- Spacing: 16 px panel margins and 6 px vertical item spacing; at 1600 x 900 the first analyzer row moved from y 441 to y 270, and at 1320 x 800 the first file row from y 273 to y 225.
 - Cards: none; the content is lists and one storage map.
 - Icons: navigation arrows are drawn in code like the folder and file glyphs, so no icon font ships and every glyph follows the theme colors.
 
