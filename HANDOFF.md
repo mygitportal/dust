@@ -2,7 +2,7 @@
 
 **Updated:** 2026-12-30 (WIB)  
 **Current version:** 0.4.0 beta (version number not bumped for the layout overhaul)  
-**Source baseline:** [2f0e3235b9a1061e91bb625df9d8367b7351076a](https://github.com/mygitportal/dust/commit/2f0e3235b9a1061e91bb625df9d8367b7351076a), branch `master`. Later work is on branch `mygitportal/koi`: `9783195` (Windows P0 fixes), `1380beb` (layout overhaul), `73928cc` (light accent contrast) and the Analyze storage re-layout after them. None of it is pushed or merged.  
+**Source baseline:** [2f0e3235b9a1061e91bb625df9d8367b7351076a](https://github.com/mygitportal/dust/commit/2f0e3235b9a1061e91bb625df9d8367b7351076a), branch `master`. Later work is on branch `mygitportal/koi`: `9783195` (Windows P0 fixes), `1380beb` (layout overhaul), `73928cc` (light accent contrast), `a2cab06` (Analyze storage re-layout) and the single-file build after them. None of it is pushed or merged.  
 **Upstream CLI baseline:** bootandy/dust at `4ffd80333c4e812e5b2b111faf7ab0f736d86a0b` (du-dust 1.2.8, Apache-2.0).
 
 ## Purpose and current state
@@ -16,6 +16,7 @@ Build a lightweight native Windows-first file manager and storage analyzer in Ru
 | 0.3 | Double-click folders, scan-on-demand for undisplayed leaves, cached Back/Forward |
 | 0.4 | Separate live File Manager mode, drive navigation, selection, native Windows operations, properties |
 | 0.4 (layout overhaul, unreleased) | One 44 px navbar with mode tabs, the same location bar in both modes, grouped command bar with a "More" overflow, breadcrumb headings, shared 32 px table rhythm with sort carets, keyboard row navigation, accessible names and values for UI Automation, Windows font fallback for non-Latin names. Analyze storage: list and map at the top, a one-line folder summary below them, warnings in the status line, a ".." parent row and row context menus |
+| 0.4 (single file, unreleased) | `dust-desktop.exe` carries the Dust engine (`bundled-engine` feature) and a static C runtime, so it runs alone. The engine is extracted per user and checked byte for byte before each scan |
 
 The app already supports live folder browsing, Back/Forward/Up, refresh, path entry, breadcrumbs, multi-selection with mouse and keyboard, sorting/filtering, hidden files, context menus, copy/cut/paste, rename, new folder, recycle, properties, Open in Explorer, and scanning a selected folder. Analysis is read-only. File operations are explicit user actions; no background mutation.
 
@@ -26,14 +27,15 @@ The app already supports live folder browsing, Back/Forward/Up, refresh, path en
 | `src/`, root `Cargo.toml` / `Cargo.lock` | Original Dust CLI; keep unchanged unless explicitly developing the engine |
 | `desktop/src/main.rs` | Native eframe entry point |
 | `desktop/src/app.rs` | Navbar, Analyze storage layout, state, scan worker, keyboard navigation, integration tests |
-| `desktop/src/scanner.rs` | Trusted sibling Dust executable, isolated config, bounded streams, cancellation |
+| `desktop/src/scanner.rs` | Embedded or sibling Dust engine (extract, byte check, lock while starting), isolated config, bounded streams, cancellation |
 | `desktop/src/model.rs` | JSON tree, exact byte parsing, display and search helpers |
 | `desktop/src/navigation.rs` | Bounded immutable scan snapshots and history |
 | `desktop/src/files.rs` | Live filesystem listing, history, selection, internal file clipboard, command bar, breadcrumbs, modal UX, virtualized rows |
 | `desktop/src/file_ops.rs` | Path/name validation, native Windows IFileOperation, safe rename, recycle and open |
 | `desktop/src/view.rs` | Shared widgets: code-drawn nav buttons, mode tabs, sort headers, table rows, list keyboard focus, analyzer table/map/inspector |
 | `desktop/src/treemap.rs`, `theme.rs` | Map geometry; palette, typography, Windows font fallback |
-| `desktop/Build-Desktop.ps1` | Local Windows portable build |
+| `desktop/build.rs` | With `bundled-engine`, embeds the release engine (`target/release/dust.exe` or `DUST_ENGINE_BIN`) |
+| `desktop/Build-Desktop.ps1` | Local Windows build of the single portable exe (static CRT, embedded engine) |
 | `desktop/tools/render-preview.py` | QA-only rendering of actual headless egui draw data |
 
 The GUI uses eframe 0.32.3, rfd 0.15.4, serde/serde_json, tempfile, and Windows bindings 0.61.3. Keep dependencies locked.
@@ -50,7 +52,7 @@ cargo test --locked --manifest-path desktop/Cargo.toml
 .\desktop\Build-Desktop.ps1
 ```
 
-Run `desktop\dist\dust-desktop.exe` with `dust.exe` beside it. The build script creates the portable pair and license; a distributed ZIP should also include README, dependency license notices and SHA256 checksums. Never commit build output, secrets, machine-specific paths, or user directory listings. Do not replace the sibling engine with an untrusted executable.
+`desktop\dist\dust-desktop.exe` is the whole app: it needs no `dust.exe` beside it and no Visual C++ Redistributable. The first scan extracts the engine to `%LOCALAPPDATA%\DustDesktop\engine\dust-<tag>.exe` (FNV-1a of the engine bytes); each scan compares that copy byte for byte with the embedded engine and keeps it open read-only until Dust has started. A distributed ZIP should also include README, dependency license notices and SHA256 checksums. Never commit build output, secrets, machine-specific paths, or user directory listings. Builds without the feature (tests, plain `cargo build`) still run a sibling `dust.exe`; do not replace it with an untrusted executable.
 
 For the optional native Windows transfer smoke test, run this **only on Windows**; it uses disposable fixture data:
 
@@ -63,6 +65,13 @@ Remove-Item Env:DUST_NATIVE_SMOKE
 Linux: use the same cargo commands, with `DUST_TEST_ENGINE="$PWD/target/debug/dust"` for the tests. Native Windows transfer, rename, recycle and file launching are disabled on Linux/macOS in this version. See [desktop README](desktop/README.md) for the full build/setup guide.
 
 ## Verified baseline and open testing gaps
+
+### Single-file build, 2026-12-30
+
+- 33/33 desktop tests passed with and without `--features bundled-engine`; `cargo fmt --check` passed and clippy reports nothing in `scanner.rs` or `build.rs`.
+- `Build-Desktop.ps1` wrote only `dust-desktop.exe` (9,350,656 bytes) and LICENSE to `dist`. `dumpbin /dependents` lists Windows system DLLs only, with no `VCRUNTIME140.dll` or `api-ms-win-crt-*`, for both the app and the engine.
+- The exe, copied alone into an empty folder, scanned a disposable folder. The extracted engine was byte-identical to the release engine, a second scan reused it unchanged, and after it was overwritten and a fake older copy was planted, the next scan rewrote it and removed the fake.
+- Not verified: SmartScreen and Defender on a downloaded copy (the exe is unsigned; the tested file was built locally), AppLocker or WDAC policies that block programs under `%LOCALAPPDATA%`, bundled builds on Linux/macOS.
 
 ### Windows GUI and layout overhaul, 2026-12-30
 

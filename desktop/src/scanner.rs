@@ -1,6 +1,7 @@
 use crate::model::Node;
 use std::{
-    io::{self, Read},
+    fs,
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -10,6 +11,15 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+/// The Dust engine compiled into a single-file build, and the tag that names its extracted copy.
+#[cfg(feature = "bundled-engine")]
+const BUNDLED: Option<(&[u8], &str)> = Some((
+    include_bytes!(concat!(env!("OUT_DIR"), "/dust-engine.bin")),
+    env!("DUST_ENGINE_TAG"),
+));
+#[cfg(not(feature = "bundled-engine"))]
+const BUNDLED: Option<(&[u8], &str)> = None;
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -38,6 +48,10 @@ pub struct ResultData {
 }
 
 pub fn engine_path() -> Result<PathBuf, String> {
+    if let Some((bytes, tag)) = BUNDLED {
+        return install(&engine_dir(), bytes, tag)
+            .map_err(|e| format!("Cannot prepare the bundled Dust engine: {e}"));
+    }
     let binary = std::env::current_exe().map_err(|e| e.to_string())?;
     let p = binary
         .parent()
@@ -51,6 +65,98 @@ pub fn engine_path() -> Result<PathBuf, String> {
             p.display()
         ))
     }
+}
+
+/// Per-user folder for the extracted engine: %LOCALAPPDATA%\DustDesktop\engine on Windows.
+fn engine_dir() -> PathBuf {
+    let base = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    } else {
+        std::env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::home_dir().map(|h| h.join(".cache")))
+    };
+    base.unwrap_or_else(std::env::temp_dir)
+        .join(if cfg!(windows) {
+            "DustDesktop"
+        } else {
+            "dust-desktop"
+        })
+        .join("engine")
+}
+
+/// Write `bytes` as `dust-<tag>` in `dir` unless an identical copy is already there.
+/// The write goes to a temporary file first, so a half-written engine is never run.
+fn install(dir: &Path, bytes: &[u8], tag: &str) -> io::Result<PathBuf> {
+    fs::create_dir_all(dir)?;
+    let path = dir.join(format!("dust-{tag}{}", std::env::consts::EXE_SUFFIX));
+    if same(&path, bytes) {
+        return Ok(path);
+    }
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(bytes)?;
+    tmp.as_file().sync_all()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tmp.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o700))?;
+    }
+    tmp.persist(&path).map_err(|e| e.error)?;
+    if !same(&path, bytes) {
+        return Err(io::Error::other(
+            "the extracted engine does not match this app",
+        ));
+    }
+    // Copies from older builds are never used again; one still running stays until it exits.
+    for entry in fs::read_dir(dir)?.flatten() {
+        let old = entry.path();
+        let named = old
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("dust-"));
+        if named && old != path {
+            let _ = fs::remove_file(old);
+        }
+    }
+    Ok(path)
+}
+
+fn same(path: &Path, bytes: &[u8]) -> bool {
+    fs::read(path).is_ok_and(|b| b == bytes)
+}
+
+/// Open the engine so no other process can change or delete it while this handle lives.
+fn open_locked(path: &Path) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        options.share_mode(FILE_SHARE_READ);
+    }
+    options.open(path)
+}
+
+/// For the bundled engine: check every byte and keep it locked until Dust has started.
+fn hold(engine: &Path) -> Result<Option<fs::File>, String> {
+    let Some((bytes, _)) = BUNDLED else {
+        return Ok(None);
+    };
+    if !engine.starts_with(engine_dir()) {
+        return Ok(None);
+    }
+    let mut file = open_locked(engine).map_err(|e| format!("Opening the Dust engine: {e}"))?;
+    let mut data = Vec::with_capacity(bytes.len());
+    file.read_to_end(&mut data)
+        .map_err(|e| format!("Reading the Dust engine: {e}"))?;
+    if data != bytes {
+        return Err(
+            "The extracted Dust engine changed on disk. Scan again to extract a fresh copy.".into(),
+        );
+    }
+    Ok(Some(file))
 }
 
 fn read_limited(mut reader: impl Read, max: usize) -> io::Result<(Vec<u8>, bool)> {
@@ -154,7 +260,9 @@ pub fn scan(
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
+    let held = hold(engine)?;
     let mut child = command.spawn().map_err(|e| format!("Starting Dust: {e}"))?;
+    drop(held);
     let stdout = child.stdout.take().expect("stdout piped");
     let stderr = child.stderr.take().expect("stderr piped");
     let out = thread::spawn(move || read_limited(stdout, 32 * 1024 * 1024));
@@ -208,6 +316,40 @@ pub fn scan(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn install_extracts_once_and_repairs_a_changed_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = b"engine bytes".to_vec();
+        let path = install(dir.path(), &bytes, "a1").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(install(dir.path(), &bytes, "a1").unwrap(), path);
+        fs::write(&path, b"changed").unwrap();
+        install(dir.path(), &bytes, "a1").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let newer = install(dir.path(), b"newer engine", "b2").unwrap();
+        assert!(!path.exists(), "the copy from an older build is removed");
+        assert_eq!(fs::read(newer).unwrap(), b"newer engine");
+        assert!(fs::read_dir(dir.path()).unwrap().count() == 1);
+    }
+    #[cfg(windows)]
+    #[test]
+    fn locked_engine_cannot_be_replaced_but_still_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = std::env::var_os("DUST_TEST_ENGINE").map(|p| fs::read(p).unwrap());
+        let path = install(dir.path(), real.as_deref().unwrap_or(b"engine"), "c3").unwrap();
+        let held = open_locked(&path).unwrap();
+        assert!(fs::OpenOptions::new().write(true).open(&path).is_err());
+        assert!(fs::remove_file(&path).is_err());
+        if real.is_some() {
+            let run = Command::new(&path).arg("--version").output().unwrap();
+            assert!(
+                run.status.success(),
+                "the lock must not block starting Dust"
+            );
+        }
+        drop(held);
+        assert!(fs::OpenOptions::new().write(true).open(&path).is_ok());
+    }
     #[test]
     fn bounded_stream() {
         let (data, more) = read_limited(&b"abcde"[..], 3).unwrap();

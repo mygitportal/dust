@@ -6,10 +6,13 @@ The interface is Rust + egui/eframe; all disk accounting is performed by the
 
 ## Start
 
-Keep `dust-desktop.exe` and `dust.exe` in the same folder on Windows (without
-`.exe` on Linux/macOS). Launch Dust Desktop, choose a folder or drive (e.g.
-`D:\`), and press **Scan folder**. You can also type a path directly. No elevation
-is requested, and no scan happens until you press the button.
+On Windows the app is one file, `dust-desktop.exe`, with the Dust engine
+inside. Launch it, choose a folder or drive (e.g. `D:\`), and press
+**Scan folder**. You can also type a path directly. No elevation is requested,
+and no scan happens until you press the button. The first scan places the
+engine in `%LOCALAPPDATA%\DustDesktop\engine` (see Accuracy and safety).
+A build without the embedded engine, such as the Linux steps below, needs
+`dust` next to `dust-desktop`.
 
 - Allocated disk usage vs apparent file length, with exact-byte JSON from Dust.
 - Explorer layout with left-aligned paths, fixed size/share columns, a
@@ -106,9 +109,16 @@ If Windows PowerShell refuses to run scripts (the default `Restricted` policy),
 allow it for that one process only:
 `powershell -NoProfile -ExecutionPolicy Bypass -File .\desktop\Build-Desktop.ps1`.
 
-The portable pair and Apache-2.0 license are written to `desktop/dist/`.
-No installer, administrator rights, signing key, or extra runtime service is
-required by the script. The normal MSVC runtime requirements of Dust apply.
+The script builds the engine, embeds it in the app (`--features bundled-engine`)
+and links the C runtime statically, so `desktop/dist/dust-desktop.exe` runs
+alone, without `dust.exe` or the Visual C++ Redistributable. It also copies the
+Apache-2.0 license and prints the SHA256 of the exe. No installer,
+administrator rights, signing key, or extra runtime service is required.
+
+To embed the engine by hand, build it first, then add `--features bundled-engine`
+to the desktop build. The build reads `target/release/dust.exe` (`dust` on
+Linux/macOS) or the file named by `DUST_ENGINE_BIN`. The feature is tested on
+Windows only.
 
 For Linux install the standard OpenGL, X11/Wayland and xkbcommon development /
 runtime dependencies for eframe; the folder dialog uses the desktop portal.
@@ -133,7 +143,7 @@ cargo test --locked --manifest-path desktop\Cargo.toml
 On Linux use `DUST_TEST_ENGINE="$PWD/target/debug/dust" cargo test --locked
 --manifest-path desktop/Cargo.toml`. Tests exercise exact JSON parsing, view
 navigation/search/sorting, proportional treemap layout, actual row-click, double-click, keyboard Enter, arrow keys and Alt+Left/Right in a headless egui context, bounded navigation history, responsive states, bounded output,
-and a real Dust scan of a temporary directory with a space and `&` in its name.
+extraction, repair and locking of the embedded engine, and a real Dust scan of a temporary directory with a space and `&` in its name.
 File-manager tests cover live directory changes, cached filtering and multi-select, actual pointer double-click navigation, keyboard row movement with Shift ranges, breadcrumbs, name validation, collision/no-self-transfer and symbolic-link guards.
 
 Windows-only native tests are opt-in and use disposable temporary folders:
@@ -165,9 +175,15 @@ The GUI uses `dust -j -o b -p -P -c` with bounded depth/entry options and a
 separate empty temporary config. It never invokes a shell, follows user CLI
 config, searches PATH for a substitute engine, requests admin rights, changes
 files, or uploads paths/results in analysis mode. File management is isolated in
-`files.rs` and `file_ops.rs`. Keep the original, trusted sibling engine with
-the GUI; do not replace it with an untrusted executable. There is no telemetry or
-network feature in the GUI.
+`files.rs` and `file_ops.rs`. There is no telemetry or network feature in the GUI.
+
+The Windows build carries the original engine inside the exe. Before each scan
+it compares the copy in `%LOCALAPPDATA%\DustDesktop\engine` byte for byte with
+the embedded engine, rewrites it if it differs, and holds it open read-only so
+nothing can replace it until Dust has started. Copies left by other builds in
+that folder are removed. A build without the embedded engine runs the `dust`
+executable next to the app; keep the original, trusted engine there and do not
+replace it with an untrusted executable.
 
 Totals are *reported by Dust*, not a whole-drive free-space measurement. Actual
 filesystem accounting depends on platform, filesystem, permissions, hard links
