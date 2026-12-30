@@ -62,6 +62,18 @@ Linux: use the same cargo commands, with `DUST_TEST_ENGINE="$PWD/target/debug/du
 
 ## Verified baseline and open testing gaps
 
+### Windows runtime, 2026-12-30 (P0 smoke)
+
+Windows 11 Pro x64 (build 26300), Rust 1.101.0 `x86_64-pc-windows-msvc`, Visual Studio Build Tools 2026 (MSVC 14.52) and Windows SDK 10.0.28000. Use a rustup directory override for the checkout if the machine default is the GNU toolchain.
+
+- `cargo fmt --check`, engine build, 26/26 desktop tests and the opt-in native tests passed. `Build-Desktop.ps1` produced the portable pair; Windows PowerShell's default `Restricted` policy blocks the script, so run it with a per-process `-ExecutionPolicy Bypass` (documented in the desktop README).
+- The release app started and rendered on Windows; mode switch and live listing were driven through UI Automation.
+- Native operations on disposable data: copy and move on one volume, folder move C: to D: and copy back, Unicode names, refused name collisions (no overwrite), locked file rename refused, recycle of a locked file stopped at "File In Use" with the file intact, junction guards, access-denied listing, paths over 260 characters, and Recycle Bin restore to the original folder.
+- Fixed two Windows defects found by this run: rename failed beyond 260 characters (`MoveFileW` now gets a verbatim path), and Cancel in the Windows copy progress dialog was reported as a generic failure (`COPYENGINE_E_USER_CANCELLED`) instead of a cancellation. Cancelling left the source intact and no partial destination.
+- Not verified: file actions through the GUI with the real pointer and keyboard (egui text fields ignore UI Automation `SetValue`, and file rows had no accessible names), close during an operation, removable or network volumes, Authenticode signing.
+
+### v0.4 baseline, 2026-12-29
+
 At the v0.4 baseline on 2026-12-29:
 - **23/23 automated tests passed** on Linux/headless egui, including actual Dust fixture, pointer double-click, Back/Forward, live listing, multi-selection, name/collision/self-nesting and symlink guards.
 - Windows GNU x86-64 release cross-build passed; both binaries inspected as PE32+ x86-64; portable ZIP integrity checked. The original Dust engine binary remained byte-identical to v0.3.
@@ -88,7 +100,7 @@ Reference checksums for the previously built portable package (not a promise of 
 
 ## Next iteration — priority order
 
-1. **Windows smoke test first (P0):** on a disposable test tree, validate all file actions, native progress/cancel, Recycle Bin restore, same/different fixed-volume transfers, name collisions, locked files, long/Unicode paths and access-denied behavior. Verify no overwrite or unexpected deletion; never test using important data.
+1. **Windows smoke test (P0):** native operations were verified on 2026-12-30 (see above). Remaining: drive the same file actions through the GUI with the real pointer and keyboard on a disposable tree, and confirm close is refused while an operation runs. Never test using important data.
 2. **Stability (P1):** test rapid navigation, very large folders, removable drive disconnect, network-path failure, operation cancellation and close-during-operation. Verify refresh and scan invalidation. Inspect memory/latency, not synthetic FPS claims.
 3. **File-manager UX (P1 candidates):** real Windows clipboard interoperability, tabbed navigation, bookmarks, breadcrumbs, keyboard row navigation, drag-and-drop with explicit conflict handling, more detailed properties/modified timestamps. Keep action controls discoverable and keyboard-accessible. These are proposed, not implemented.
 4. **Delivery (P2 candidates):** add opt-in Windows CI build/test and downloadable artifacts; retain upstream license, notices and source attribution. Do not publish/sign releases without owner approval.

@@ -78,6 +78,10 @@ this repository's root in PowerShell:
 .\desktop\Build-Desktop.ps1
 ```
 
+If Windows PowerShell refuses to run scripts (the default `Restricted` policy),
+allow it for that one process only:
+`powershell -NoProfile -ExecutionPolicy Bypass -File .\desktop\Build-Desktop.ps1`.
+
 The portable pair and Apache-2.0 license are written to `desktop/dist/`.
 No installer, administrator rights, signing key, or extra runtime service is
 required by the script. The normal MSVC runtime requirements of Dust apply.
@@ -106,7 +110,25 @@ On Linux use `DUST_TEST_ENGINE="$PWD/target/debug/dust" cargo test --locked
 --manifest-path desktop/Cargo.toml`. Tests exercise exact JSON parsing, view
 navigation/search/sorting, proportional treemap layout, actual row-click, double-click, keyboard Enter and Alt+Left/Right in a headless egui context, bounded navigation history, responsive states, bounded output,
 and a real Dust scan of a temporary directory with a space and `&` in its name.
-File-manager tests cover live directory changes, cached filtering and multi-select, actual pointer double-click navigation, name validation, collision/no-self-transfer and symbolic-link guards. Windows-only optional native transfer smoke test: set `$env:DUST_NATIVE_SMOKE = "1"` and run cargo test on Windows; it uses disposable fixture data. Native copy/move/recycle need Windows runtime testing; cross-compilation is not such a test.
+File-manager tests cover live directory changes, cached filtering and multi-select, actual pointer double-click navigation, name validation, collision/no-self-transfer and symbolic-link guards.
+
+Windows-only native tests are opt-in and use disposable temporary folders:
+
+- `$env:DUST_NATIVE_SMOKE = "1"`: native copy and move, Unicode names, refused
+  name collisions, rename of a locked file, paths longer than 260 characters,
+  junction guards, an access-denied listing and one recycle. The recycled
+  `dust-p0-recycle-<pid>.txt` stays in the Recycle Bin so you can check that
+  **Restore** puts it back.
+- Add `$env:DUST_SMOKE_OTHER_VOLUME = "D:\"` (another fixed volume) to move a
+  folder across volumes and copy it back.
+- Set `$env:DUST_NATIVE_CANCEL_GIB = "64"` together with
+  `DUST_SMOKE_OTHER_VOLUME` for the interactive test: it creates a 64 GiB file
+  (allocated, not written), so check free space first.
+  Press **Cancel** in the Windows copy progress dialog, then **Cancel** in the
+  "File In Use" dialog. The test checks that the source survives and the result
+  says the operation was cancelled.
+
+Native copy/move/recycle need Windows runtime testing; cross-compilation is not such a test.
 See [DESIGN.md](DESIGN.md) for the design decisions. For headless visual QA,
 set `DUST_PREVIEW_DIR` before the tests to export real egui mesh/texture data
 using clearly synthetic fixture names. Optionally run the QA-only

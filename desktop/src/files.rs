@@ -1264,6 +1264,49 @@ mod tests {
         assert!(l.is_err());
         assert_eq!(x.path(), Some(b.as_path()));
     }
+    #[cfg(windows)]
+    #[test]
+    fn denied_folder_and_junction_listing_opt_in() {
+        if std::env::var_os("DUST_NATIVE_SMOKE").is_none() {
+            return;
+        }
+        let t = tempfile::tempdir().unwrap();
+        let denied = t.path().join("denied");
+        fs::create_dir(&denied).unwrap();
+        fs::write(denied.join("inside.txt"), b"x").unwrap();
+        let junction = t.path().join("junction");
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&denied)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let user = std::env::var("USERNAME").unwrap();
+        let acl = |args: &[&str]| {
+            std::process::Command::new("icacls")
+                .arg(&denied)
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        };
+        assert!(acl(&["/deny", &format!("{user}:(OI)(CI)(RD)")]));
+        let listed = list(denied.clone());
+        assert!(acl(&["/remove:d", &user]));
+        let error = listed.err().expect("a denied folder must not list");
+        eprintln!("denied listing: {error}");
+        let parent = list(t.path().into()).unwrap();
+        let link = parent.rows.iter().find(|e| e.name == "junction").unwrap();
+        assert!(link.link && !link.dir);
+        let mut x = Files::default();
+        x.apply_listing(Travel::New, parent);
+        let ctx = egui::Context::default();
+        x.handle(&ctx, Action::Open(junction));
+        assert!(x.error.contains("not followed"), "{}", x.error);
+        assert!(!x.busy());
+    }
     #[test]
     fn range_selection_and_clipboard_safety() {
         let t = tempfile::tempdir().unwrap();

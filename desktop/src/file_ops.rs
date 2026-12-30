@@ -210,6 +210,7 @@ mod native {
     use std::os::windows::ffi::OsStrExt;
     use windows::{
         Win32::{
+            Foundation::ERROR_CANCELLED,
             Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives, GetVolumePathNameW, MoveFileW},
             System::Com::{
                 CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
@@ -217,10 +218,10 @@ mod native {
             },
             UI::{
                 Shell::{
-                    FOF_ALLOWUNDO, FOF_NO_CONNECTED_ELEMENTS, FOF_NORECURSEREPARSE,
-                    FOF_RENAMEONCOLLISION, FOF_WANTNUKEWARNING, FOFX_PRESERVEFILEEXTENSIONS,
-                    FOFX_RECYCLEONDELETE, FileOperation, IFileOperation, IShellItem,
-                    SHCreateItemFromParsingName, ShellExecuteW,
+                    COPYENGINE_E_USER_CANCELLED, FOF_ALLOWUNDO, FOF_NO_CONNECTED_ELEMENTS,
+                    FOF_NORECURSEREPARSE, FOF_RENAMEONCOLLISION, FOF_WANTNUKEWARNING,
+                    FOFX_PRESERVEFILEEXTENSIONS, FOFX_RECYCLEONDELETE, FileOperation,
+                    IFileOperation, IShellItem, SHCreateItemFromParsingName, ShellExecuteW,
                 },
                 WindowsAndMessaging::SW_SHOWNORMAL,
             },
@@ -253,9 +254,26 @@ mod native {
         unsafe { SHCreateItemFromParsingName(PCWSTR(s.as_ptr()), None) }
     }
     pub fn rename(source: &Path, dest: &Path) -> Result<(), String> {
-        let a = wide(source);
-        let b = wide(dest);
+        // MoveFileW never replaces an existing name. Verbatim paths keep it working past MAX_PATH.
+        let a = verbatim(source);
+        let b = verbatim(dest);
         unsafe { MoveFileW(PCWSTR(a.as_ptr()), PCWSTR(b.as_ptr())) }.map_err(|e| e.to_string())
+    }
+    fn verbatim(p: &Path) -> Vec<u16> {
+        use std::path::{Component, Prefix};
+        let raw = wide(p);
+        let prefix = match p.components().next() {
+            Some(Component::Prefix(x)) if matches!(x.kind(), Prefix::Disk(_)) => r"\\?\",
+            // \\server\share\x becomes \\?\UNC\server\share\x
+            Some(Component::Prefix(x)) if matches!(x.kind(), Prefix::UNC(..)) => {
+                return r"\\?\UNC"
+                    .encode_utf16()
+                    .chain(raw[1..].iter().copied())
+                    .collect();
+            }
+            _ => return raw,
+        };
+        prefix.encode_utf16().chain(raw).collect()
     }
     pub fn recycle_supported(path: &Path) -> Result<(), String> {
         // Recycle only fixed local volumes. Mapped network and removable drives
@@ -297,12 +315,22 @@ mod native {
                 Ok(op.GetAnyOperationsAborted()?.as_bool())
             }
         };
-        match run(){
-            Ok(false)=>Ok(()),
-            Ok(true)=>Err("Windows cancelled or skipped an operation. Some items may have completed; review both folders.".into()),
-            Err(e)=>Err(format!("Windows file operation failed: {e}. Refresh and check whether any items completed."))
+        match run() {
+            Ok(false) => Ok(()),
+            Ok(true) => Err(CANCELLED.into()),
+            // Cancel in the Windows progress dialog arrives as an error, not as an aborted flag.
+            Err(e)
+                if e.code() == COPYENGINE_E_USER_CANCELLED
+                    || e.code() == ERROR_CANCELLED.to_hresult() =>
+            {
+                Err(CANCELLED.into())
+            }
+            Err(e) => Err(format!(
+                "Windows file operation failed: {e}. Refresh and check whether any items completed."
+            )),
         }
     }
+    const CANCELLED: &str = "Windows cancelled or skipped an operation. Some items may have completed; review both folders.";
     pub fn open(path: &Path) -> Result<(), String> {
         let _com = Apartment::new()?;
         let p = wide(path);
@@ -397,6 +425,146 @@ mod tests {
         transfer(&[renamed.clone()], &b, true).unwrap();
         assert!(!renamed.exists());
         assert_eq!(fs::read(b.join("moved.txt")).unwrap(), b"fixture data");
+    }
+    #[cfg(windows)]
+    #[test]
+    fn native_windows_edge_cases_opt_in() {
+        if std::env::var_os("DUST_NATIVE_SMOKE").is_none() {
+            return;
+        }
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("src");
+        let dest = d.path().join("dest");
+        fs::create_dir(&src).unwrap();
+        fs::create_dir(&dest).unwrap();
+
+        let uni = "Ünïcødé 日本語 🙂.txt";
+        fs::write(src.join(uni), b"unicode").unwrap();
+        transfer(&[src.join(uni)], &dest, false).unwrap();
+        assert_eq!(fs::read(dest.join(uni)).unwrap(), b"unicode");
+        rename(&src.join(uni), "Ελληνικά 한국어.txt").unwrap();
+        assert_eq!(
+            fs::read(src.join("Ελληνικά 한국어.txt")).unwrap(),
+            b"unicode"
+        );
+
+        fs::write(src.join("same.txt"), b"incoming").unwrap();
+        fs::write(dest.join("same.txt"), b"keep").unwrap();
+        assert!(transfer(&[src.join("same.txt")], &dest, true).is_err());
+        assert!(rename(&src.join("same.txt"), "Ελληνικά 한국어.txt").is_err());
+        assert_eq!(fs::read(src.join("same.txt")).unwrap(), b"incoming");
+        assert_eq!(fs::read(dest.join("same.txt")).unwrap(), b"keep");
+
+        let locked = src.join("locked.txt");
+        fs::write(&locked, b"locked").unwrap();
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let _hold = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&locked)
+                .unwrap();
+            assert!(rename(&locked, "unlocked.txt").is_err());
+        }
+        assert_eq!(fs::read(&locked).unwrap(), b"locked");
+
+        // Beyond MAX_PATH: copy, rename and move must work without losing the source.
+        let mut deep = src.join("long");
+        for i in 0..5 {
+            deep.push(format!("segment-{i}-{}", "x".repeat(40)));
+        }
+        fs::create_dir_all(&deep).unwrap();
+        let deep_file = deep.join("deep.txt");
+        fs::write(&deep_file, b"deep").unwrap();
+        assert!(deep_file.as_os_str().len() > 260);
+        transfer(&[deep_file.clone()], &dest, false).unwrap();
+        assert_eq!(fs::read(dest.join("deep.txt")).unwrap(), b"deep");
+        rename(&deep_file, "deep renamed.txt").unwrap();
+        let deep_renamed = deep.join("deep renamed.txt");
+        assert_eq!(fs::read(&deep_renamed).unwrap(), b"deep");
+        transfer(&[deep_renamed.clone()], &dest, true).unwrap();
+        assert!(!deep_renamed.exists());
+        assert_eq!(fs::read(dest.join("deep renamed.txt")).unwrap(), b"deep");
+
+        let target = src.join("target");
+        fs::create_dir(&target).unwrap();
+        let junction = src.join("junction");
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&target)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        assert!(entry(&junction).is_err());
+        assert!(directory(&junction).is_err());
+        assert!(validate_transfer(&[junction.clone()], &dest).is_err());
+        assert!(validate_transfer(&[src.join("same.txt")], &junction).is_err());
+        assert!(rename(&junction, "moved junction").is_err());
+        assert!(recycle(&[junction.clone()]).is_err());
+        assert!(fs::symlink_metadata(&junction).is_ok() && target.is_dir());
+
+        if let Some(volume) = std::env::var_os("DUST_SMOKE_OTHER_VOLUME") {
+            let far = tempfile::tempdir_in(volume).unwrap();
+            let folder = src.join("cross volume");
+            fs::create_dir(&folder).unwrap();
+            fs::write(folder.join("inner.txt"), b"cross").unwrap();
+            transfer(&[folder.clone()], far.path(), true).unwrap();
+            assert!(!folder.exists());
+            let moved = far.path().join("cross volume");
+            assert_eq!(fs::read(moved.join("inner.txt")).unwrap(), b"cross");
+            transfer(&[moved.clone()], &dest, false).unwrap();
+            assert_eq!(
+                fs::read(dest.join("cross volume").join("inner.txt")).unwrap(),
+                b"cross"
+            );
+            assert!(moved.join("inner.txt").exists());
+        }
+
+        // Restoring from the Recycle Bin is checked outside the test with the shell.
+        let bin = src.join(format!("dust-p0-recycle-{}.txt", std::process::id()));
+        fs::write(&bin, b"recycle").unwrap();
+        recycle(&[bin.clone()]).unwrap();
+        assert!(!bin.exists());
+        eprintln!("recycled: {}", bin.display());
+    }
+    /// Needs someone to press Cancel in the Windows progress dialog while it copies,
+    /// then Cancel in the "File In Use" dialog for the locked recycle.
+    #[cfg(windows)]
+    #[test]
+    fn native_windows_cancel_opt_in() {
+        let (Some(gib), Some(volume)) = (
+            std::env::var("DUST_NATIVE_CANCEL_GIB").ok(),
+            std::env::var_os("DUST_SMOKE_OTHER_VOLUME"),
+        ) else {
+            return;
+        };
+        let size = gib.parse::<u64>().unwrap() << 30;
+        let src = tempfile::tempdir().unwrap();
+        let far = tempfile::tempdir_in(volume).unwrap();
+        let big = src.path().join("big.bin");
+        fs::File::create(&big).unwrap().set_len(size).unwrap();
+        let result = transfer(&[big.clone()], far.path(), false);
+        eprintln!("cancel result: {result:?}");
+        assert!(result.unwrap_err().contains("cancelled"));
+        assert_eq!(fs::metadata(&big).unwrap().len(), size);
+        let left = far.path().join("big.bin");
+        eprintln!("partial destination left behind: {}", left.exists());
+
+        // Recycling a file another handle holds open must leave it in place.
+        use std::os::windows::fs::OpenOptionsExt;
+        let locked = src.path().join("locked.txt");
+        fs::write(&locked, b"locked").unwrap();
+        let hold = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&locked)
+            .unwrap();
+        let result = recycle(&[locked.clone()]);
+        drop(hold);
+        eprintln!("locked recycle: {result:?}");
+        assert!(result.is_err());
+        assert_eq!(fs::read(&locked).unwrap(), b"locked");
     }
     #[cfg(unix)]
     #[test]
