@@ -60,7 +60,8 @@ impl Palette {
                 border: rgb(128, 136, 134),
                 text: rgb(32, 40, 38),
                 muted: rgb(85, 98, 96),
-                accent: rgb(151, 99, 31),
+                // 4.8:1 on the selected fill, so a selected toggle's accent label passes AA.
+                accent: rgb(142, 92, 26),
                 accent_ink: rgb(255, 255, 250),
                 hover: rgb(234, 238, 233),
                 selected: rgb(247, 234, 211),
